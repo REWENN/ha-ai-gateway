@@ -138,5 +138,22 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
             tool.request({**args.tool_args, "kind": "shell"})
 
 
+    async def test_shell_guard(self):
+        tool = gw.ExecuteTool(None, self.entry, "test-key")
+        args = {"kind": "shell", "target": "lab", "name": "a" * 36, "text": "pwd"}
+        self.assertEqual(tool.request(args)[1], "/requests/execute")
+        with self.assertRaises(ValueError):
+            gw.RequestTool(None, self.entry, None).request(args)
+        result = await tool.async_call(self.hass, NS(tool_args=args), self.ctx)
+        self.assertEqual(result.data["error"], "full_access_disabled")
+        self.entry.options["full_access"] = True
+        self.user.is_admin = False
+        result = await tool.async_call(self.hass, NS(tool_args=args), self.ctx)
+        self.assertEqual(result.data["error"], "full_access_disabled")
+        for extra in ({"text": ""}, {"name": "backup"}, {"text": "ы" * 3000}, {"host": "other"}):
+            with self.assertRaises(ValueError):
+                tool.request({**args, **extra})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,3 +1,4 @@
+import {runCommand} from '../ai_gateway/session.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -36,6 +37,12 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
         seen.push(info.command);
         const stream=open();
         stream.on('error',()=>{});
+        if(info.command==='sh -s'){
+          let input='';
+          stream.on('data',data=>input+=data);
+          stream.on('end',()=>{stream.write(input);stream.exit(0);stream.end()});
+          return;
+        }
         if(behavior==='timeout')return;
         if(behavior==='large')stream.write('x'.repeat(25000));
         else if(behavior==='fail')stream.stderr.write('sensitive remote details');
@@ -94,6 +101,18 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
     const count=seen.length;
     pin(other);await check('disk','SSH_HOST_KEY');pin(host);
     assert.equal(seen.length,count);
+  });
+  await t.test('SSH script is only sent over stdin with dedicated key and pinned host',async()=>{
+    const script="printf '%s' 'lab · тест'";
+    const target={...items.get('lab'),keyDir:dir};
+    const identity=join(dir,'session.key');
+    writeFileSync(identity,client.private,{mode:0o600});
+    key(other);
+    const result=await runCommand(target,identity,script,new AbortController().signal,5000);
+    key(client);
+    assert.equal(result.state,'ok');
+    assert.equal(result.stdout,script+'\n');
+    assert.equal(seen.at(-1),'sh -s');
   });
   await t.test('untrusted identity cannot run commands',async()=>{
     const count=seen.length;

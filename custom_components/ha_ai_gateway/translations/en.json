@@ -9,8 +9,8 @@
         }
       },
       "confirm": {
-        "title": "Enable full access?",
-        "description": "All MCP clients of the linked account can directly operate devices marked for full access. If Home Assistant itself is marked for full access, they can administer HA including automations and hidden devices. Access persists until disabled."
+        "title": "Enable direct actions?",
+        "description": "All MCP clients of the linked user can perform actions as configured per device. Direct mode allows named operations. Arbitrary SSH commands require a separate session. Home Assistant administration covers all devices and automations."
       }
     },
     "error": {

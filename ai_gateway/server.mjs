@@ -27,7 +27,15 @@ export function makeHandler(items, execute, source, allowed, page, requests,regi
       return res.end(page);
     }
     const restricted=source==='ingress' && registry && !registry.owns(req);
-    if (req.method==='GET' && req.url==='/v1/targets') return send(200,catalog(restricted?registry.legacy:items));
+    if (req.method==='GET' && req.url==='/v1/targets') {
+      const rows=catalog(restricted?registry.legacy:items);
+      if(source==='mcp' && registry)for(const row of rows){
+        const access=registry.shell.info(row.id);
+        if(row.mode==='full')row.mode='direct';
+        if(access)Object.assign(row,{base_mode:row.mode,mode:'shell',...access});
+      }
+      return send(200,rows);
+    }
     const match = /^\/v1\/check\/([a-z][a-z0-9_-]{0,39})\/([a-z][a-z0-9_]{0,30})$/.exec(req.url);
     if (!match) return send(404,{error:'not_found'});
     if (req.method!=='POST' || req.headers['x-gateway-request']!=='1' ||
@@ -59,11 +67,12 @@ export function mcpHandler(items,ids,execute,log,requests,changeIds=[],registry,
 export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record)),root) {
   const items = parseConfig(raw);
   const fullKey=existsSync(dir+'/full.key') ? read(dir+'/full.key','utf8').trim() : undefined;
-  const link=bridge(items,fullKey);
-  const registry=root?devices(raw,items,root,log,link.status):null;
+  let registry;
+  const link=bridge(items,fullKey,()=>registry?.shell.closeAll());
+  registry=root?devices(raw,items,root,log,link.status):null;
   const execute = gateway(items,log,(t,a)=>t.entity?link.run(t):run(t,a,t.keyDir??dir));
   const changeIds=registry?.changeIds ?? raw.mcp_changes ?? [];
-  const requests=changes(items,raw.approver_id,(t,p)=>t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p),log,Date.now,changeIds,fullKey);
+  const requests=changes(items,raw.approver_id,(t,p)=>t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p),log,Date.now,changeIds,fullKey,registry?.shell);
   const [deviceUI,deviceScript]=read(new URL('./devices.html',import.meta.url),'utf8').split('<script>');
   const page = read(new URL('./index.html',import.meta.url),'utf8')
     .replace('<!-- DEVICES -->',()=>deviceUI).replace('<!-- DEVICES_SCRIPT -->',()=>'<script>'+deviceScript);

@@ -1,3 +1,4 @@
+import {sessions} from '../ai_gateway/session.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,existsSync} from 'node:fs';
@@ -129,4 +130,94 @@ test('native checks and command previews, entity restrictions, private worker',a
   save('edit',{...d,mode:'read'});
   await tail;
   assert.deepEqual((await changed).issues,['HA_ENTITY_UNAVAILABLE']);
+});
+
+test('full from 0.6 remains named only, shell requires explicit owner session and fresh confirmation',async t=>{
+  const {root,items}=fixture(t),id='server1';
+  let master=false;
+  const start=()=>devices(raw,items,root,()=>{},()=>({master}));
+  const reg=start();
+  const update=(op,fields={})=>reg.update({op,id,rev:reg.list().rev,...fields});
+  update('edit',{...reg.list().rows[0],mode:'full'});
+  const catalog=async()=>{
+    let data;
+    await mcpHandler(items,[],null,()=>{},null,[],reg)(input('/v1/targets'),{
+      setHeader(){},writeHead(){},end(text){data=JSON.parse(text)}
+    });
+    return data[0];
+  };
+  assert.equal((await catalog()).mode,'direct');
+  assert.equal((await catalog()).session,undefined);
+  const fields={minutes:15,confirm:true,user:'observer'};
+  assert.throws(()=>update('unlock',fields));
+  const row=update('prepare').rows[0];
+  assert.match(row.shellKey,/^ssh-ed25519 /);
+  assert.throws(()=>update('unlock',fields),/MASTER_OFF/);
+  master=true;
+  for(const extra of [{user:'root'},{confirm:false},{minutes:90},{minutes:'0'}])
+    assert.throws(()=>update('unlock',{...fields,...extra}));
+  const opened=update('unlock',fields).rows[0].access;
+  assert.equal((await catalog()).session,opened.session);
+  assert.equal((await catalog()).base_mode,'direct');
+  assert.equal(start().list().rows[0].access,undefined);
+  assert.throws(()=>update('unlock',fields));
+  update('lock');
+  assert.equal((await catalog()).mode,'direct');
+  const next=update('unlock',{...fields,minutes:0}).rows[0].access;
+  assert.notEqual(next.session,opened.session);
+  assert.equal(next.expires,null);
+  update('edit',{...row,mode:'read'});
+  assert.equal(reg.shell.info(id),undefined);
+  update('unlock',fields);
+  master=false;
+  assert.equal(reg.shell.info(id),undefined);
+});
+test('timeout, stale session, target isolation, private durable history and interruption',async t=>{
+  const {root,items,reg}=fixture(t), id='server1',slot='a'.repeat(36);
+  let time=1000,called=0;
+  const logs=[];
+  const shell=sessions(root,items,reg.visible,()=>({master:true}),e=>logs.push(e),
+    async(t,k,cmd,signal)=>{
+      called++;
+      if(cmd==='wait')await new Promise(r=>signal.addEventListener('abort',r));
+      return {state:'ok',exit:0,stdout:'private output'};
+    },()=>time);
+  shell.prepare(slot);
+  const body=()=>({id,name:shell.info(id)?.session,kind:'shell',text:'pwd'});
+  for(const minutes of [15,60]){
+    shell.open(id,slot,minutes);
+    const previous=body();
+    time+=minutes*60000-1;
+    assert.ok(shell.info(id));
+    time++;
+    await assert.rejects(shell.execute(previous),/DENIED/);
+    time-=minutes*60000;
+    assert.equal(shell.info(id),undefined);
+  }
+  shell.open(id,slot,0);
+  const first=body();
+  shell.stop(id);shell.open(id,slot,0);
+  for(const value of [first,{...body(),id:'other'},{...body(),text:'a\0b'},{...body(),user:'root'}])
+    await assert.rejects(shell.execute(value));
+  assert.equal(called,0);
+  assert.equal((await shell.execute(body())).stdout,'private output');
+  const pending=shell.execute({...body(),text:'wait'});
+  await assert.rejects(shell.execute(body()),/BUSY/);
+  shell.closeAll();
+  assert.equal((await pending).error,'REVOKED');
+  assert.doesNotMatch(JSON.stringify(logs),/pwd|private output/);
+  const restored=devices(raw,items,root,()=>{}).list().history;
+  assert.equal(restored.length,4);
+  assert.equal(restored.at(-1).command,'pwd');
+  assert.doesNotMatch(JSON.stringify(restored),/private output/);
+});
+test('only authenticated direct MCP reaches the SSH route',async()=>{
+  let calls=0;
+  const handler=changes(new Map(),owner,null,()=>{},Date.now,[],key,{execute(){calls++;return {state:'ok'}}});
+  for(const [channel,credential,route] of [['agent',key,'/execute'],['ingress',key,'/execute'],['mcp','wrong','/execute'],['mcp',key,''],['mcp',key,'/execute']]){
+    let status;
+    await handler(input('/v1/requests'+route,{kind:'shell'},owner,credential),channel,s=>status=s);
+    assert.equal(status===200,calls===1);
+  }
+  assert.equal(calls,1);
 });

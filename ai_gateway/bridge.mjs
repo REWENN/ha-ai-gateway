@@ -1,7 +1,7 @@
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 
 // Core pulls typed HA operations over mTLS. No inbound Core port or admin API token.
-export function bridge(items,key){
+export function bridge(items,key,onDisable=()=>{}){
   const pending=new Map();
   let notify,lastSeen=0,master=false;
   async function handler(req,send){
@@ -12,7 +12,8 @@ export function bridge(items,key){
     try{
       let raw='';req.setEncoding('utf8');
       for await(const part of req)raw+=part;
-      const {result,full}=JSON.parse(raw);
+      const {result,full,initial}=JSON.parse(raw);
+      if(initial || !full || Date.now()-lastSeen>=40000)onDisable();
       lastSeen=Date.now(); master=full===true;
       const job=pending.get(result?.token);
       if(job?.sent)job.finish(result.ok===true?{ok:true,state:String(result.state).slice(0,200),

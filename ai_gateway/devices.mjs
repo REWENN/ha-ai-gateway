@@ -1,3 +1,4 @@
+import {sessions} from './session.mjs';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, rmdirSync} from 'node:fs';
@@ -109,6 +110,13 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
   const path=join(root,'devices.json');
   const visible=new Map(), changeIds=[],legacy=new Map();
   let db=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{version:1,rows:[],overrides:[],home:'read',rev:randomUUID()};
+  db.rev=randomUUID(); // Reject forms left open across restarts.
+  const shell=sessions(root,items,visible,bridgeStatus,log);
+  const binding=t=>JSON.stringify([t.ssh.host,t.ssh.port,t.ssh.user,t.keyDir]);
+  function getSlot(t){
+    const row=db.shellKeys?.find(r=>r.id===t.id);
+    return t.ssh && row?.binding===binding(t)?row.slot:undefined;
+  }
   function compile(data){
     requireValue(data.version===1 && ['read','full'].includes(data.home));
     const map=new Map(),ids=new Set(raw.mcp_targets||[]);
@@ -174,14 +182,35 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
         port:t.ssh?.port,user:t.ssh?.user,actions:t.actions,files:t.changes?.files||[],commands:t.changes?.commands||[],
         available:base.actions,policy:base.changes,published:visible.has(t.id),mayChange:Boolean(raw.mcp_changes?.includes(t.id))};
     });
-    return {rows,home:db.home,rev:db.rev,bridge:bridgeStatus()};
+    for(const row of rows){
+      if(row.type!=='ssh')continue;
+      row.shellKey=shell.publicKey(getSlot(items.get(row.id)));
+      row.access=shell.info(row.id);
+    }
+    return {rows,home:db.home,rev:db.rev,bridge:bridgeStatus(),history:shell.history};
   }
   function update(input){
     requireValue(input && input.rev===db.rev,'STALE');
     const data=structuredClone(db), {op,id}=input;
     const idx=data.rows.findIndex(t=>t.id===id),old=data.rows[idx];
-    let row;
-    if(op==='home'){
+    let row,create;
+    const target=items.get(id);
+    if(['prepare','unlock','lock'].includes(op)){
+      requireValue(target?.ssh && visible.has(id));
+      if(op==='prepare'){
+        requireValue(!getSlot(target));
+        create=randomUUID();
+        data.shellKeys=(data.shellKeys||[]).filter(r=>r.id!==id);
+        data.shellKeys.push({id,slot:create,binding:binding(target)});
+      }else if(op==='unlock'){
+        requireValue(input.confirm===true && getSlot(target) && input.user===target.ssh.user);
+        shell.open(id,getSlot(target),input.minutes);
+      }else shell.stop(id);
+      if(op!=='prepare'){
+        db.rev=randomUUID();
+        return list();
+      }
+    }else if(op==='home'){
       requireValue(['full','read'].includes(input.mode));
       data.home=input.mode;
     }else if(op==='remove'){
@@ -200,15 +229,22 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
     }
     data.rev=randomUUID();
     const compiled=compile(data);
+    const oldSlot=target && getSlot(target);
+    const removeSlot=oldSlot && (op==='remove'||(op==='edit' && binding(compiled.map.get(id))!==binding(target)));
+    if(removeSlot)data.shellKeys=data.shellKeys.filter(r=>r.id!==id);
     mkdirSync(root,{recursive:true,mode:0o700});
     try{
+      if(create)shell.prepare(create);
       if(row?.keyId && !old?.keyId)makeKeys(root,row);
       save(path,JSON.stringify(data));
     }catch{
+      if(create)shell.drop(create);
       if(row?.keyId && !old?.keyId)removeKeys(root,row);
       requireValue(false,'SAVE_FAILED');
     }
+    if(op==='edit'||op==='remove')shell.stop(id,'changed');
     apply(data,compiled);
+    if(removeSlot)try{shell.drop(oldSlot)}catch{log({event:'key_cleanup_failed',id})}
     if(op==='remove' && old.keyId)try{removeKeys(root,old)}catch{log({event:'key_cleanup_failed',id})}
     log({event:'device',op,id:op==='home'?'homeassistant':id,mode:input.mode,at:new Date().toISOString()});
     return list();
@@ -226,5 +262,5 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       return send(200,update(JSON.parse(body)));
     }catch(e){send(400,{error:e.reason||'INVALID_DEVICE'})}
   }
-  return {visible,legacy,changeIds,owns,handler,list,update,get home(){return db.home}};
+  return {visible,legacy,changeIds,owns,handler,list,update,shell,get home(){return db.home}};
 }

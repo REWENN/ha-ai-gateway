@@ -38,14 +38,14 @@ export function sshArgs(t,action,dir='/config') {
     : commands[action];
   return connectionArgs(t,dir,t.id,cmd,true);
 }
-export function connectionArgs(t,dir,identity,cmd,noInput) {
+export function connectionArgs(t,dir,identity,cmd,noInput,identityPath=dir+'/'+identity+'.key') {
   const s=t.ssh;
   const known = dir.replaceAll('\\','/')+'/known_hosts';
   return ['-F','none','-T',...(noInput?['-n']:[]),'-o','BatchMode=yes','-o','IdentitiesOnly=yes',
     '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile="'+known+'"',
     '-o','GlobalKnownHostsFile=none','-o','UpdateHostKeys=no','-o','ClearAllForwardings=yes',
     '-o','IdentityAgent=none','-o','ForwardAgent=no','-o','ConnectTimeout=6',
-    '-o','PreferredAuthentications=publickey','-i',dir+'/'+identity+'.key',
+    '-o','PreferredAuthentications=publickey','-i',identityPath,
     '-p',String(s.port),s.user+'@'+s.host,cmd];
 }
 export function sshFailure(e) {

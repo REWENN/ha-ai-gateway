@@ -20,7 +20,7 @@ export function remote(target,dir,payload) {
 }
 
 const knownErrors=['DENIED','STALE','INVALID_TEXT','UNSAFE_FILE','MISSING_FILE','NO_CHANGE','COMMAND_FAILED','VERIFY_FAILED'];
-export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey) {
+export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey,shell) {
   if(fullKey!==undefined && !/^[a-f0-9]{64}$/.test(fullKey)) throw Error('INVALID_FULL_KEY');
   function authorizedFull(header) {
     if(!fullKey || typeof header!=='string')return false;
@@ -90,6 +90,7 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
        ['/v1/requests','/v1/requests/read','/v1/requests/execute'].includes(path)){
       const direct=path.endsWith('/execute');
       if(direct && !authorizedFull(authorization))failure(403,'FULL_DISABLED');
+      if(direct && body?.kind==='shell' && owner && shell)return shell.execute(body);
       if((body?.kind==='read')!==path.endsWith('/read'))failure(400,'INVALID');
       return submit(body,channel,direct);
     }

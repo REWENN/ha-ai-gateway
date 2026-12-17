@@ -1,6 +1,6 @@
 name: HA AI Gateway
 slug: ai_gateway
-version: "0.6.0"
+version: "0.7.0"
 description: SSH diagnostics and owner-approved maintenance for Home Assistant
 arch:
   - aarch64

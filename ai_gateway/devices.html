@@ -14,6 +14,9 @@
 #devices .pill{border-radius:8px;background:#233b47;padding:4px 9px;font-size:13px;color:#bfdfef}
 #devices .approval{background:#193b35;color:#95edd1}
 #devices .full{background:#48301c;color:#ffca8d}
+#devices .shell,#devices button.stop{background:#562631;color:#ffd2d4;border-color:#ad5361}
+#devices .danger{color:#ffbaba;line-height:1.55}
+#devices pre{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font-size:13px}
 #devices .actions{margin-top:13px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 #devices details{margin-top:12px}
 #devices summary{cursor:pointer;color:var(--aqua);font-size:14px}
@@ -37,8 +40,23 @@
 <div class="bar"><h2>Устройства</h2><button class="primary" id="addDevice" hidden>＋ Добавить устройство</button></div>
 <p class="muted note" id="policyInfo">Загрузка устройств…</p>
 <div id="devicesList"></div>
+<details id="audit"><summary>Журнал SSH</summary>
+<p class="muted">Последние 200 событий. Сохраняются команды и результат выполнения без вывода сервера.</p>
+<button class="small" type="button" id="reloadAudit">Обновить журнал</button><div id="events"></div></details>
 <dialog id="deviceDialog" aria-labelledby="editorTitle"><form id="deviceForm">
 <div class="bar"><h3 id="editorTitle">Добавить устройство</h3><button class="small" type="button" id="closeDevice" aria-label="Закрыть">✕</button></div>
+<label>Права доступа<select name="mode"><option value="read">Только чтение</option><option value="approval">С подтверждением в HA</option><option value="full">Без подтверждения</option><option value="shell">Полный доступ · SSH</option></select></label>
+<p class="muted" id="modeHint"></p>
+<fieldset id="shellArea" hidden disabled>
+<legend>Сеанс SSH</legend>
+<strong id="shellTarget"></strong>
+<p class="danger">Все MCP-клиенты привязанной учётной записи смогут выполнять любые команды с правами этого пользователя, включая удаление данных. Выбранные операции не ограничивают SSH. Команды видны в журнале. Не вводите секреты.</p>
+<label>Когда отключить<select name="minutes"><option value="15">Через 15 минут</option><option value="60">Через час</option><option value="0">Вручную</option></select></label>
+<div id="sessionKeys"><label>Открытый ключ для отдельного входа SSH<textarea class="keys" id="shellPublic" rows="3" readonly></textarea></label>
+<small>Добавьте этот ключ в authorized_keys выбранного пользователя, сохранив ограничения других ключей. Подключение использует sh -s.</small></div>
+<label id="agreeLabel"><input type="checkbox" name="agree" required> Ключ установлен. Разрешаю любые команды на этом сервере без подтверждения.</label>
+</fieldset>
+<fieldset id="baseFields" style="border:0;padding:0;gap:14px">
 <div class="cols" data-show="common">
 <label>Название<input name="label" maxlength="64" required placeholder="Домашний NAS"></label>
 <label>Идентификатор для MCP<input name="id" required pattern="[a-z][a-z0-9_\-]{0,39}" placeholder="home_nas"></label>
@@ -69,8 +87,7 @@
 <fieldset data-show="legacyPolicy"><legend>Разрешённые операции</legend><div id="legacyOps"></div></fieldset>
 <fieldset data-show="entityOps"><legend>Разрешённые действия</legend><label><input name="on" type="checkbox"> Включить</label><label><input name="off" type="checkbox"> Выключить</label></fieldset>
 <label data-show="publish"><input type="checkbox" name="published"> Показывать устройство через MCP</label>
-<label>Права доступа<select name="mode"><option value="read">Только чтение</option><option value="approval">С подтверждением в HA</option><option value="full">Полный доступ</option></select></label>
-<p class="muted" id="modeHint"></p>
+</fieldset>
 <p role="alert" id="deviceError" class="error"></p>
 <div class="bar"><button id="removeDevice" type="button" class="error">Удалить</button><button type="submit" class="primary" id="saveDevice">Сохранить</button></div>
 </form></dialog>
@@ -78,9 +95,9 @@
 <script>
 (()=>{
 const $=id=>document.getElementById(id),dialog=$('deviceDialog'),form=$('deviceForm'),el=k=>form.elements.namedItem(k);
-const modes={read:'Только чтение',approval:'С подтверждением',full:'Полный доступ'};
+const modes={read:'Только чтение',approval:'С подтверждением',full:'Без подтверждения',shell:'Полный доступ · SSH'};
 const protocols={native:'HA',ssh:'SSH',api:'API',https:'HTTPS',pilot:'Пилот'};
-const msg={HOST_KEY:'Проверьте публичный ключ хоста SSH.',DUPLICATE:'Такой ID или объект уже есть.',LOCKED:'Настроено в файле.',LIMIT:'Лимит в 32 устройства исчерпан.',NEW_ID_REQUIRED:'Для другого типа доступа или сервера создайте отдельную запись.',CREDENTIAL:'Введите токен или пароль для этого адреса.',NO_OPERATIONS:'Укажите хотя бы одну разрешённую операцию.',STALE:'Настройки уже изменились. Закройте окно и обновите страницу.',SAVE_FAILED:'Не удалось сохранить данные или создать ключи.',RESERVED:'Идентификатор занят системой.'};
+const msg={MASTER_OFF:'Включите общий переключатель в интеграции и дождитесь связи с HA.',DENIED:'Сеанс недоступен. Обновите страницу и проверьте права.',HOST_KEY:'Проверьте публичный ключ хоста SSH.',DUPLICATE:'Такой ID или объект уже есть.',LOCKED:'Настроено в файле.',LIMIT:'Лимит в 32 устройства исчерпан.',NEW_ID_REQUIRED:'Для другого типа доступа или сервера создайте отдельную запись.',CREDENTIAL:'Введите токен или пароль для этого адреса.',NO_OPERATIONS:'Укажите хотя бы одну разрешённую операцию.',STALE:'Настройки уже изменились. Закройте окно и обновите страницу.',SAVE_FAILED:'Не удалось сохранить данные или создать ключи.',RESERVED:'Идентификатор занят системой.'};
 let db,editing,home=false,legacy=false;
 const split=value=>value.trim().split(/[,\s]+/).filter(Boolean);
 const named=(root,k)=>Array.from($(root).querySelectorAll('input:checked')).filter(i=>i.name===k).map(i=>i.value);
@@ -110,11 +127,28 @@ function renderFields(){
   el('id').disabled=!!editing;el('type').disabled=!!editing;
   if(editing&&ssh){el('auth').disabled=true;if(auth==='generated')for(const k of ['host','port','hostKey','user'])el(k).disabled=true}
   const ro=!home&&(legacy?!editing.mayChange:(api||type==='https'||native&&sensor));
-  el('mode').options[1].disabled=home||ro;el('mode').options[2].disabled=ro;
-  if(ro)el('mode').value='read';
+  const opts=el('mode').options;
+  opts[1].disabled=home||ro;opts[2].disabled=ro;
+  opts[2].textContent=home?'Полный доступ · администрирование HA':'Без подтверждения';
+  opts[3].hidden=opts[3].disabled=home||!ssh||!editing?.published||!!editing?.access;
+  if(ro&&el('mode').value!=='shell')el('mode').value='read';
+  const session=el('mode').value==='shell',ready=!!editing?.shellKey;
+  $('baseFields').hidden=$('baseFields').disabled=session;
+  $('shellArea').hidden=$('shellArea').disabled=!session;
+  $('removeDevice').hidden=session||!editing?.managed;
+  $('sessionKeys').hidden=$('agreeLabel').hidden=el('agree').disabled=!ready;
+  $('shellPublic').value=editing?.shellKey||'';
+  $('shellTarget').textContent=editing?editing.user+'@'+editing.host+' · '+editing.id:'';
+  $('saveDevice').textContent=session?(ready?'Открыть полный доступ':'Создать отдельный ключ'):'Сохранить';
+  $('saveDevice').classList.toggle('stop',session&&ready);
+  if(session){
+    $('modeHint').textContent='Используется сохранённое подключение. После сеанса вернётся режим «'+modes[editing.mode]+'». Перезапуск аддона завершает сеанс.';
+    return;
+  }
   $('modeHint').textContent=home?'Полный доступ к HA даёт администрирование всей системы, в том числе устройств с другими ограничениями. Требуется также разрешение в интеграции. Для отдельных действий с подтверждением добавьте объект HA.':
-    ro?'Для этого подключения доступна только диагностика.':
-    el('mode').value==='full'?'Без заявок только при включённом полном доступе в интеграции. Иначе изменения идут через заявки.':
+    editing?.access?'Сохранение завершит активный сеанс SSH. Выберите права, которые останутся после отключения.':
+    ro?'Для изменения прав сохраните подключение и откройте его настройки. Доступны только поддерживаемые действия.':
+    el('mode').value==='full'?'Только выбранные операции. Если общий переключатель выключен, изменения идут через заявки.':
     el('mode').value==='approval'?'Для каждой операции понадобится ваше подтверждение в панели.':'Изменения запрещены. Разрешённые файлы доступны для чтения.';
 }
 function protocol(){
@@ -156,6 +190,10 @@ async function save(data){
 form.onsubmit=e=>{
   e.preventDefault();
   const v=k=>el(k).value.trim(),mode=v('mode'),type=v('type');
+  if(mode==='shell'){
+    if(!editing.shellKey)return prepare();
+    return save({op:'unlock',id:editing.id,user:editing.user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
+  }
   if(mode==='full'&&editing?.mode!=='full'&&!confirm(home?'Открыть администрирование всего HA при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
   if(home)return save({op:'home',mode});
   const data={id:v('id'),label:v('label'),mode,op:editing?'edit':'add',published:el('published').checked};
@@ -173,16 +211,55 @@ form.onsubmit=e=>{
   if(type==='ssh')Object.assign(data,{actions:named('diagnostics','action'),unit:v('unit'),files:split(v('files')),commands:split(v('commands')),hostKey:v('hostKey').split(/\s+/).slice(0,2).join(' ')});
   save(data);
 };
+async function prepare(){
+  $('saveDevice').disabled=true;
+  try{
+    db=await request({op:'prepare',id:editing.id,rev:db.rev});
+    editing=db.rows.find(r=>r.id===editing.id);
+    renderFields();paint();
+  }catch(e){$('deviceError').textContent=e.message}
+  finally{$('saveDevice').disabled=false}
+}
+function journal(events){
+  const area=$('events');area.replaceChildren();
+  if(!events.length)make(area,'p','Команд пока нет.','muted');
+  for(const entry of events){
+    const row=make(area,'details','');
+    const result=({started:'Запуск',ok:'Успешно',failed:'Ошибка',unknown:'Результат неизвестен'})[entry.state];
+    make(row,'summary',[new Date(entry.at).toLocaleString(),entry.user+' @ '+entry.id,result,entry.exit??entry.error].filter(x=>x!=null).join(' · '));
+    make(row,'pre',entry.command);make(row,'small',entry.request);
+  }
+}
+$('reloadAudit').onclick=async()=>{
+  try{journal((await request()).history)}catch{$('events').textContent='Ошибка чтения журнала'}
+};
+let refresh;
 function paint(saved){
+  clearTimeout(refresh);
+  journal(db.history||[]);
+  if(db.rows.some(d=>d.access))refresh=setTimeout(async()=>{
+    if(dialog.open)return;
+    try{db=await request();paint()}catch{$('policyInfo').textContent='Обновите страницу для проверки прав.'}
+  },10000);
   const list=$('devicesList');list.replaceChildren();$('addDevice').hidden=false;
   $('policyInfo').textContent='Полный доступ в интеграции · '+(!db.bridge.online?'связь с HA не подтверждена':db.bridge.master?'включён':'выключен')+' · '+db.rows.length+' из 32 устройств';
   function card(d,subtitle,isHome=false){
     const row=make(list,'div','','row'),top=make(row,'div','','rowhead'),title=make(top,'div','','title');
     make(title,'strong',d.label);make(title,'small',subtitle);
-    make(top,'span',d.mode==='full'&&!db.bridge.master?'Полный · не активен':modes[d.mode],'pill '+d.mode);
+    const caption=isHome&&d.mode==='full'?'Администрирование HA':modes[d.mode];
+    make(top,'span',d.access?modes.shell:caption+(d.mode==='full'&&!db.bridge.master?' · не активен':''),'pill '+(d.access?'shell':d.mode));
     const buttons=make(row,'div','','actions');
     const edit=make(buttons,'button','Настроить','small');edit.onclick=()=>open(d,isHome);
     if(isHome)return;
+    if(d.access){
+      make(title,'small',(d.access.expires?'До '+new Date(d.access.expires).toLocaleTimeString():'До отключения')+' · затем «'+modes[d.mode]+'»');
+      const stop=make(buttons,'button','Отключить полный доступ','small stop');
+      stop.onclick=async()=>{
+        stop.disabled=true;
+        try{db=await request({op:'lock',id:d.id,rev:db.rev});paint()}
+        catch(e){$('policyInfo').textContent=e.message;stop.disabled=false}
+      };
+    }
     const test=make(buttons,'button','Проверить связь','small primary'),note=make(row,'p','','note');
     test.onclick=async()=>{
       test.disabled=true;note.className='note';note.textContent='Проверяю…';
@@ -206,9 +283,13 @@ function paint(saved){
 }
 $('addDevice').onclick=()=>open(null);
 $('closeDevice').onclick=()=>dialog.close();
-dialog.onclose=()=>{el('secret').value=''};
+dialog.onclose=()=>{el('secret').value='';if(db.rows.some(d=>d.access))paint()};
 $('removeDevice').onclick=()=>{if(confirm('Удалить '+editing.label+' из шлюза вместе с созданными для него ключами? На сервере останется открытый ключ.'))save({op:'remove',id:editing.id})};
-form.onchange=e=>{if(e.target===el('type'))protocol();renderFields()};
+form.onchange=e=>{
+  if(e.target===el('type'))protocol();
+  if(e.target===el('mode')||e.target===el('minutes'))el('agree').checked=false;
+  renderFields();
+};
 el('entity').oninput=renderFields;
 request().then(j=>{db=j;paint()}).catch(()=>{$('policyInfo').textContent='Управление устройствами доступно только назначенному владельцу HA.';$('fallback').hidden=false});
 })();

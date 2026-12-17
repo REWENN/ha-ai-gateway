@@ -86,7 +86,7 @@ async function loadQueue(){
       make(row,'strong',j.id+' · '+kinds[j.kind]+' · '+j.name);
       make(row,'span',stages[j.state]||j.state,j.state==='applied'?'ok':'warning');
       make(row,'p',j.detail);
-      make(row,'small',(j.source==='mcp'?'MCP':'Клиент')+' · '+(j.mode==='full'?'Полный доступ':j.state==='pending'?'До '+new Date(j.expires).toLocaleTimeString():'По заявке')+' · '+j.request);
+      make(row,'small',(j.source==='mcp'?'MCP':'Клиент')+' · '+(j.mode==='full'?'Без подтверждения':j.state==='pending'?'До '+new Date(j.expires).toLocaleTimeString():'По заявке')+' · '+j.request);
       if(j.error)make(row,'p',j.error,'error');
       if(j.state==='pending'){
         if(j.kind!=='command'){

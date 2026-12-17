@@ -1,0 +1,117 @@
+import {execFile,execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {lstatSync,existsSync,readFileSync,mkdirSync,unlinkSync,renameSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {connectionArgs,sshFailure} from './ssh.mjs';
+
+const win=process.platform==='win32';
+function requireAccess(ok,reason='DENIED',status=403){
+  if(!ok)throw Object.assign(Error(reason),{reason,status});
+}
+
+export function runCommand(target,key,command,signal,timeout){
+  const identity=lstatSync(key);
+  requireAccess(identity.isFile() && identity.size && (win || !(identity.mode&0o077)));
+  const args=connectionArgs(target,target.keyDir??'/config','shell','sh -s',false,key);
+  const bin=win?join(process.env.SystemRoot,'System32','OpenSSH','ssh.exe'):'/usr/bin/ssh';
+  const env=win?{SystemRoot:process.env.SystemRoot,ProgramData:process.env.ProgramData,USERPROFILE:process.env.USERPROFILE}:{PATH:'/usr/bin:/bin',LC_ALL:'C'};
+  return new Promise(resolve=>{
+    const child=execFile(bin,args,{env,timeout,signal,killSignal:'SIGKILL',maxBuffer:8192,windowsHide:true},(err,stdout,stderr)=>{
+      if(err && (!Number.isInteger(err.code)||err.code<1||err.code>=255)){
+        return resolve({state:'unknown',error:signal.aborted?'REVOKED':sshFailure({code:err.code,killed:err.killed,stderr})});
+      }
+      const clean=s=>s.replace(/[\x00-\x08\x0b-\x1f\x7f]/g,'');
+      resolve({state:err?'failed':'ok',exit:err?.code??0,stdout:clean(stdout),stderr:clean(stderr)});
+    });
+    child.stdin.on('error',()=>{});
+    child.stdin.end(command+'\n');
+  });
+}
+
+// Keys survive a restart. Authority to use them never does.
+export function sessions(root,items,visible,status,log,run=runCommand,now=Date.now){
+  const live=new Map(),busy=new Set();
+  const file=join(root,'ssh-history.json');
+  const history=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):[];
+  const path=slot=>{
+    requireAccess(/^[a-f0-9-]{36}$/.test(slot));
+    return join(root,slot+'.shell.key');
+  };
+  function record(event){
+    const {command,...summary}=event;
+    const at=new Date(now()).toISOString();
+    log({...summary,source:'mcp',kind:'shell',at});
+    const next=[{...event,at},...history.slice(0,199)];
+    const temp=file+'.tmp';
+    writeFileSync(temp,JSON.stringify(next),{mode:0o600,flush:true});
+    renameSync(temp,file);
+    history.splice(0,history.length,...next);
+  }
+  function drop(slot){
+    for(const f of [path(slot),path(slot)+'.pub'])if(existsSync(f))unlinkSync(f);
+  }
+  function prepare(slot){
+    mkdirSync(root,{recursive:true,mode:0o700});
+    execFileSync(win?'ssh-keygen.exe':'/usr/bin/ssh-keygen',
+      ['-q','-t','ed25519','-N','','-C','haig-session','-f',path(slot)],
+      {timeout:6000,windowsHide:true,stdio:'ignore'});
+  }
+  function publicKey(slot){
+    if(slot && existsSync(path(slot)) && existsSync(path(slot)+'.pub'))
+      return readFileSync(path(slot)+'.pub','utf8').trim();
+  }
+  function stop(id,reason='closed'){
+    const s=live.get(id);
+    if(!s)return;
+    live.delete(id);clearTimeout(s.timer);s.controller.abort();
+    log({id,kind:'shell',state:reason,at:new Date(now()).toISOString()});
+  }
+  function active(id){
+    const s=live.get(id);
+    if(!s)return;
+    if((s.until && (now()>=s.until || now()<s.start))||!status().master||!visible.has(id)||items.get(id)?.revision!==s.revision){
+      stop(id,'expired');return;
+    }
+    return s;
+  }
+  function open(id,slot,minutes){
+    const t=items.get(id);
+    requireAccess(t?.ssh && visible.has(id) && !active(id) && publicKey(slot));
+    requireAccess(status().master,'MASTER_OFF');
+    requireAccess([15,60,0].includes(minutes),'INVALID_DURATION',400);
+    const s={token:randomUUID(),start:now(),slot,revision:t.revision,controller:new AbortController(),
+      until:minutes?now()+minutes*60000:null};
+    if(minutes)s.timer=setTimeout(()=>stop(id,'expired'),minutes*60000).unref();
+    live.set(id,s);
+    log({id,kind:'shell',state:'opened',minutes,at:new Date(now()).toISOString()});
+  }
+  function info(id){
+    const s=active(id);
+    return s?{session:s.token,expires:s.until?new Date(s.until).toISOString():null}:undefined;
+  }
+  async function execute(body){
+    const {id,kind,name,text}=body;
+    const s=active(id);
+    requireAccess(s && s.token===name && kind==='shell');
+    requireAccess(Object.keys(body).length===4 && typeof text==='string' && text.trim() &&
+      Buffer.byteLength(text)<=4096 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text.replace(/[\n\t]/g,'')),'INVALID',400);
+    requireAccess(!busy.has(id),'BUSY',429);
+    const request=randomUUID(),t=items.get(id);
+    const event={id,request,command:text,user:t.ssh.user};
+    record({...event,state:'started'});
+    busy.add(id);
+    try{
+      requireAccess(active(id)===s);
+      let result;
+      try{
+        const timeout=s.until?Math.min(30000,Math.max(1,s.until-now())):30000;
+        result=await run(t,path(s.slot),text,s.controller.signal,timeout);
+      }catch{result={state:'unknown',error:'SSH_ERROR'}}
+      if(active(id)!==s)result={state:'unknown',error:'REVOKED'};
+      record({...event,state:result.state,exit:result.exit,error:result.error});
+      return {id,request,kind,...result};
+    }finally{busy.delete(id)}
+  }
+  return {prepare,drop,publicKey,open,stop,info,execute,history,
+    closeAll(){for(const id of live.keys())stop(id,'disabled')}};
+}
