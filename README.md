@@ -1,5 +1,24 @@
 # HA AI Gateway · 0.8.0
 
+HA AI Gateway даёт ИИ-ассистентам доступ к устройствам через [штатный MCP-сервер Home Assistant](https://www.home-assistant.io/integrations/mcp_server/). Например, ассистент может проверить службу на Linux-сервере, прочитать датчик или предложить изменение, которое вы подтвердите в HA.
+
+## Какие модели и клиенты подходят
+
+**Ключ OpenAI для шлюза не нужен.** Вы выбираете модель в своём приложении. Приложение должно подключаться к MCP-серверу HA, а модель должна уметь вызывать инструменты. Шлюз сам не запускает модели и не отправляет запросы в API провайдеров.
+
+| Где работает ассистент | Что проверено |
+|---|---|
+| ChatGPT / Dot | В предыдущих версиях шлюза проверили чтение датчика, диагностику по SSH, заявку с подтверждением и команду на тестовом SSH-сервере. |
+| [Claude и Claude Code](https://www.home-assistant.io/integrations/mcp_server/#example-claude) | Home Assistant описывает подключение обоих клиентов к MCP. С этим шлюзом ещё не проверяли. |
+| [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | Поддерживает удалённые MCP-серверы по HTTP. Подключение к шлюзу ещё не проверяли. |
+| Локальная модель через [Open WebUI](https://docs.openwebui.com/features/tools/mcp/) | Клиент поддерживает MCP. Нужна модель с вызовом инструментов. Конкретные модели со шлюзом ещё не проверяли. |
+
+**Права общие для всех клиентов привязанного пользователя HA.** Если открыть полный SSH-доступ, им сможет воспользоваться каждый из этих клиентов. Выбирайте доверенные приложения и начинайте с чтения.
+
+[Как подключить другой клиент и проверить доступ](MCP.md#проверка-клиента)
+
+## Установка
+
 Установите обе части через интерфейс Home Assistant. Сначала установите интеграцию и перезапустите Core. Затем добавьте репозиторий приложений, установите и запустите HA AI Gateway. Для сопряжения понадобится код из панели приложения.
 
 [Открыть интеграцию в Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=REWENN&repository=ha-ai-gateway&category=integration) · [Добавить репозиторий приложений](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FREWENN%2Fha-ai-gateway) · [Настроить интеграцию](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_ai_gateway)
