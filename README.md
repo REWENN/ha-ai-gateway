@@ -1,6 +1,10 @@
 # HA AI Gateway · 0.8.0
 
-**[Чистая установка](INSTALL.md)** · [Полномочия и устройства](DEVICES.md) · [Изменения](ai_gateway/CHANGELOG.md)
+Установите обе части через интерфейс Home Assistant. Сначала установите интеграцию и перезапустите Core. Затем добавьте репозиторий приложений, установите и запустите HA AI Gateway. Для сопряжения понадобится код из панели приложения.
+
+[Открыть интеграцию в Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=REWENN&repository=ha-ai-gateway&category=integration) · [Добавить репозиторий приложений](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FREWENN%2Fha-ai-gateway) · [Настроить интеграцию](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_ai_gateway)
+
+**[Пошаговая установка](INSTALL.md)** · [Полномочия и устройства](DEVICES.md) · [Изменения](ai_gateway/CHANGELOG.md)
 
 В этой версии первое подключение работает через одноразовый код в панели администратора. Закрытый ключ клиента создаётся внутри HA Core. После установки обеих частей программы настройте доступ для одного пользователя MCP. Прежние установки с targets.json продолжают работать.
 
