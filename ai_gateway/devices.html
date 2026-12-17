@@ -1,0 +1,215 @@
+<style>
+#devices{--muted:#a9becb;--aqua:#85efcf;--edge:#334753}
+#devices h2{margin:0;color:#f0f8ff;text-transform:none;font-size:21px;letter-spacing:0}
+#devices h3{margin:0;font-size:18px}
+#devices .bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+#devices button.primary{background:#80e7c9;color:#062e26;border-color:transparent;font-weight:650}
+#devices button.primary:hover{background:#b3ffe9}
+#devices button.small{padding:7px 12px;font-size:14px}
+#devices .muted,#devices small{color:var(--muted);font-size:13px}
+#devices .row{padding:16px;background:#17252e;border-radius:14px;border:1px solid var(--edge);margin-top:12px}
+#devices .rowhead{display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px 18px}
+#devices .title{overflow-wrap:anywhere;min-width:0}
+#devices .title small{display:block}
+#devices .pill{border-radius:8px;background:#233b47;padding:4px 9px;font-size:13px;color:#bfdfef}
+#devices .approval{background:#193b35;color:#95edd1}
+#devices .full{background:#48301c;color:#ffca8d}
+#devices .actions{margin-top:13px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#devices details{margin-top:12px}
+#devices summary{cursor:pointer;color:var(--aqua);font-size:14px}
+#devices .note{margin-top:9px;font-size:14px}
+#devices dialog{color:#edf4f9;background:#15232d;width:min(620px,96%);border:1px solid #435e70;border-radius:18px;padding:0;max-height:92dvh}
+#devices dialog::backdrop{background:#070e15cf}
+#devices form{padding:20px;display:grid;gap:16px}
+#devices .cols{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+#devices label{font-size:14px;display:block}
+#devices input:not([type=checkbox]),#devices select,#devices textarea{box-sizing:border-box;display:block;background:#0d1921;border:1px solid #496273;border-radius:8px;padding:10px;color:#f2fbff;font:inherit;width:100%;margin-top:5px}
+#devices input:disabled,#devices select:disabled{opacity:.68}
+#devices input[type=checkbox]{accent-color:#7beacf;vertical-align:middle}
+#devices fieldset{margin:0;padding:12px;border:1px solid var(--edge);border-radius:10px;display:grid;gap:9px;min-width:0}
+#devices legend{font-size:13px;color:#b8d5e5}
+#devices .keys{width:100%;font:13px monospace;overflow-wrap:anywhere}
+#devices [hidden]{display:none!important}
+#devices button:focus-visible,#devices input:focus-visible,#devices select:focus-visible{outline:2px solid #8cebcf;outline-offset:3px}
+@media(max-width:540px){#devices .cols,#devices .rowhead{grid-template-columns:1fr}#devices .pill{justify-self:start}#devices form{padding:14px}#devices h2{font-size:19px}}
+</style>
+<section id="devices">
+<div class="bar"><h2>Устройства</h2><button class="primary" id="addDevice" hidden>＋ Добавить устройство</button></div>
+<p class="muted note" id="policyInfo">Загрузка устройств…</p>
+<div id="devicesList"></div>
+<dialog id="deviceDialog" aria-labelledby="editorTitle"><form id="deviceForm">
+<div class="bar"><h3 id="editorTitle">Добавить устройство</h3><button class="small" type="button" id="closeDevice" aria-label="Закрыть">✕</button></div>
+<div class="cols" data-show="common">
+<label>Название<input name="label" maxlength="64" required placeholder="Домашний NAS"></label>
+<label>Идентификатор для MCP<input name="id" required pattern="[a-z][a-z0-9_\-]{0,39}" placeholder="home_nas"></label>
+</div>
+<label data-show="common">Подключение<select name="type">
+<option value="ssh">Сервер Linux / NAS · SSH</option><option value="https">Сайт · HTTPS</option>
+<option value="api">Роутер / API · HTTPS GET</option><option value="native">Объект Home Assistant</option></select></label>
+<div data-show="net" class="cols">
+<label>Домен или IP-адрес<input name="host" required placeholder="nas.example.org" maxlength="253"></label>
+<label data-show="port">Порт<input type="number" name="port" min="1" max="65535" required></label>
+</div>
+<label data-show="native">ID объекта HA<input name="entity" required placeholder="switch.desk" maxlength="110"><small>Поддерживаются light, switch, fan, input_boolean, sensor и binary_sensor. Владельцу следует проверить, что именно включает выбранный объект.</small></label>
+<label data-show="api">Путь проверки GET<input name="path" required placeholder="/health" maxlength="201"><small>Только адрес для чтения. Проверяются код ответа и TLS. Перенаправления отключены, тело не передаётся.</small></label>
+<div class="cols">
+<label data-show="auth">Авторизация<select name="auth"></select></label>
+<label data-show="user">Логин<input name="user" required maxlength="100" placeholder="observer" autocomplete="off"></label>
+</div>
+<label data-show="secret"><span id="secretTitle"></span><input type="password" name="secret" autocomplete="new-password" maxlength="2048"><small id="secretHint"></small></label>
+<label data-show="generate">Публичный ключ сервера SSH<textarea name="hostKey" required rows="3" maxlength="1500" placeholder="ssh-ed25519 AAAA…"></textarea>
+<small>Сверьте ключ на сервере в /etc/ssh/ssh_host_ed25519_key.pub. После сохранения разверните «Открытые ключи» и установите ключи клиента на сервере.</small></label>
+<small data-show="existing">Нужны заранее подготовленные файлы &lt;id&gt;.key и known_hosts в конфигурации аддона. Для заявок нужен отдельный &lt;id&gt;.ops.key.</small>
+<fieldset data-show="checks"><legend>Доступные проверки</legend><div class="cols" id="diagnostics"></div>
+<label data-show="unit">Служба systemd<input name="unit" placeholder="caddy.service" required></label></fieldset>
+<fieldset data-show="operations"><legend>Операции на сервере</legend>
+<label>Имена файлов<input name="files" placeholder="note, config"></label>
+<label>Имена команд<input name="commands" placeholder="backup_note"></label>
+<small>Через запятую. Указывайте только имена из политики на сервере. Обработчик операций устанавливается на самом сервере.</small></fieldset>
+<fieldset data-show="legacyPolicy"><legend>Разрешённые операции</legend><div id="legacyOps"></div></fieldset>
+<fieldset data-show="entityOps"><legend>Разрешённые действия</legend><label><input name="on" type="checkbox"> Включить</label><label><input name="off" type="checkbox"> Выключить</label></fieldset>
+<label data-show="publish"><input type="checkbox" name="published"> Показывать устройство через MCP</label>
+<label>Права доступа<select name="mode"><option value="read">Только чтение</option><option value="approval">С подтверждением в HA</option><option value="full">Полный доступ</option></select></label>
+<p class="muted" id="modeHint"></p>
+<p role="alert" id="deviceError" class="error"></p>
+<div class="bar"><button id="removeDevice" type="button" class="error">Удалить</button><button type="submit" class="primary" id="saveDevice">Сохранить</button></div>
+</form></dialog>
+</section>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),dialog=$('deviceDialog'),form=$('deviceForm'),el=k=>form.elements.namedItem(k);
+const modes={read:'Только чтение',approval:'С подтверждением',full:'Полный доступ'};
+const protocols={native:'HA',ssh:'SSH',api:'API',https:'HTTPS',pilot:'Пилот'};
+const msg={HOST_KEY:'Проверьте публичный ключ хоста SSH.',DUPLICATE:'Такой ID или объект уже есть.',LOCKED:'Настроено в файле.',LIMIT:'Лимит в 32 устройства исчерпан.',NEW_ID_REQUIRED:'Для другого типа доступа или сервера создайте отдельную запись.',CREDENTIAL:'Введите токен или пароль для этого адреса.',NO_OPERATIONS:'Укажите хотя бы одну разрешённую операцию.',STALE:'Настройки уже изменились. Закройте окно и обновите страницу.',SAVE_FAILED:'Не удалось сохранить данные или создать ключи.',RESERVED:'Идентификатор занят системой.'};
+let db,editing,home=false,legacy=false;
+const split=value=>value.trim().split(/[,\s]+/).filter(Boolean);
+const named=(root,k)=>Array.from($(root).querySelectorAll('input:checked')).filter(i=>i.name===k).map(i=>i.value);
+function show(k,yes){
+  const area=form.querySelector('[data-show="'+k+'"]');
+  area.hidden=!yes;
+  area.querySelectorAll('input,select,textarea').forEach(e=>e.disabled=!yes);
+}
+function choice(box,name,value,title,checked){
+  const field=make($(box),'label',''),input=make(field,'input','');
+  input.type='checkbox';input.name=name;input.value=value;input.checked=checked;
+  field.append(' '+title);
+}
+function renderFields(){
+  const type=el('type').value,ssh=type==='ssh',api=type==='api',native=type==='native',edit=!legacy&&!home;
+  const auth=el('auth').value;
+  const sensor=/^(binary_)?sensor\./.test(el('entity').value.trim());
+  show('common',!home);show('net',edit&&!native);show('port',edit&&(ssh||api));show('auth',edit&&(ssh||api));
+  show('api',edit&&api);show('native',edit&&native);
+  show('generate',edit&&ssh&&auth==='generated');show('existing',edit&&ssh&&auth==='existing');
+  show('secret',edit&&api&&auth!=='none'); show('user',edit&&(ssh||api&&auth==='basic'));
+  $('secretTitle').textContent=auth==='basic'?'Пароль':'Токен Bearer';
+  $('secretHint').textContent=editing?.hasSecret?'Оставьте пустым для сохранения. При смене адреса введите заново.':'Хранится только в данных аддона.';
+  show('checks',!home&&(ssh||legacy));show('unit',edit&&ssh&&named('diagnostics','action').includes('service'));
+  show('operations',edit&&ssh);show('legacyPolicy',legacy&&!!editing.policy);show('publish',legacy);
+  show('entityOps',edit&&native&&!sensor);
+  el('id').disabled=!!editing;el('type').disabled=!!editing;
+  if(editing&&ssh){el('auth').disabled=true;if(auth==='generated')for(const k of ['host','port','hostKey','user'])el(k).disabled=true}
+  const ro=!home&&(legacy?!editing.mayChange:(api||type==='https'||native&&sensor));
+  el('mode').options[1].disabled=home||ro;el('mode').options[2].disabled=ro;
+  if(ro)el('mode').value='read';
+  $('modeHint').textContent=home?'Полный доступ к HA даёт администрирование всей системы, в том числе устройств с другими ограничениями. Требуется также разрешение в интеграции. Для отдельных действий с подтверждением добавьте объект HA.':
+    ro?'Для этого подключения доступна только диагностика.':
+    el('mode').value==='full'?'Без заявок только при включённом полном доступе в интеграции. Иначе изменения идут через заявки.':
+    el('mode').value==='approval'?'Для каждой операции понадобится ваше подтверждение в панели.':'Изменения запрещены. Разрешённые файлы доступны для чтения.';
+}
+function protocol(){
+  const type=el('type').value,ssh=type==='ssh';
+  el('port').value=ssh?22:443;
+  el('auth').replaceChildren();
+  for(const [id,title] of (ssh?[['generated','Новые SSH-ключи'],['existing','Готовые SSH-ключи']]:[['none','Без авторизации'],['bearer','Bearer'],['basic','Логин и пароль']]))el('auth').add(new Option(title,id));
+  el('secret').value='';el('mode').value='read';
+}
+function open(d,isHome=false){
+  editing=d;home=isHome;legacy=!!d&&!d.managed&&!home;
+  form.reset();$('deviceError').textContent='';
+  $('editorTitle').textContent=home?'Home Assistant':d?'Настроить устройство':'Добавить устройство';
+  $('removeDevice').hidden=!d?.managed;
+  el('type').value=d?.type||'ssh';protocol();el('path').value='/';
+  for(const k of ['id','label','mode','host','port','user','unit','auth','entity','hostKey','path'])
+    if(d?.[k]!=null)el(k).value=d[k];
+  for(const k of ['commands','files'])el(k).value=(d?.[k]||[]).join(', ');
+  el('on').checked=!!d?.commands?.includes('turn_on');el('off').checked=!!d?.commands?.includes('turn_off');
+  el('published').checked=d?.published??true;
+  $('diagnostics').replaceChildren();$('legacyOps').replaceChildren();
+  for(const a of d?.available||['service','disk','memory','uptime','inodes','failed','cpu'])
+    choice('diagnostics','action',a,labels[a]||a,(d?.actions||['uptime','disk']).includes(a));
+  for(const k of ['commands','files'])for(const n of d?.policy?.[k]||[])
+    choice('legacyOps','allow_'+k,n,(k==='files'?'Файл · ':'Команда · ')+n,d[k].includes(n));
+  renderFields();dialog.showModal();
+}
+async function request(data){
+  const r=await fetch('./v1/devices',data?{method:'POST',headers:{'X-Gateway-Request':'1','Content-Type':'application/json'},body:JSON.stringify(data)}:{cache:'no-store'});
+  const j=await r.json();if(!r.ok)throw Error(msg[j.error]||'Проверьте ID, адрес, права и разрешённые операции.');
+  return j;
+}
+async function save(data){
+  $('saveDevice').disabled=true;$('removeDevice').disabled=true;
+  try{db=await request({...data,rev:db.rev});dialog.close();paint(data.id);loadQueue()}
+  catch(e){$('deviceError').textContent=e.message}
+  finally{$('removeDevice').disabled=false;$('saveDevice').disabled=false}
+}
+form.onsubmit=e=>{
+  e.preventDefault();
+  const v=k=>el(k).value.trim(),mode=v('mode'),type=v('type');
+  if(mode==='full'&&editing?.mode!=='full'&&!confirm(home?'Открыть администрирование всего HA при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
+  if(home)return save({op:'home',mode});
+  const data={id:v('id'),label:v('label'),mode,op:editing?'edit':'add',published:el('published').checked};
+  if(legacy)return save({...data,actions:named('diagnostics','action'),commands:named('legacyOps','allow_commands'),files:named('legacyOps','allow_files')});
+  Object.assign(data,{type,commands:[],files:[],actions:['https']});
+  if(type==='native'){
+    data.entity=v('entity');data.actions=['state'];
+    if(!/^(binary_)?sensor\./.test(data.entity)){
+      if(el('on').checked)data.commands.push('turn_on');
+      if(el('off').checked)data.commands.push('turn_off');
+    }
+  }else data.host=v('host');
+  if(type==='api'||type==='ssh')Object.assign(data,{auth:v('auth'),port:Number(v('port')),user:v('user')});
+  if(type==='api')Object.assign(data,{path:v('path'),secret:el('secret').value});
+  if(type==='ssh')Object.assign(data,{actions:named('diagnostics','action'),unit:v('unit'),files:split(v('files')),commands:split(v('commands')),hostKey:v('hostKey').split(/\s+/).slice(0,2).join(' ')});
+  save(data);
+};
+function paint(saved){
+  const list=$('devicesList');list.replaceChildren();$('addDevice').hidden=false;
+  $('policyInfo').textContent='Полный доступ в интеграции · '+(!db.bridge.online?'связь с HA не подтверждена':db.bridge.master?'включён':'выключен')+' · '+db.rows.length+' из 32 устройств';
+  function card(d,subtitle,isHome=false){
+    const row=make(list,'div','','row'),top=make(row,'div','','rowhead'),title=make(top,'div','','title');
+    make(title,'strong',d.label);make(title,'small',subtitle);
+    make(top,'span',d.mode==='full'&&!db.bridge.master?'Полный · не активен':modes[d.mode],'pill '+d.mode);
+    const buttons=make(row,'div','','actions');
+    const edit=make(buttons,'button','Настроить','small');edit.onclick=()=>open(d,isHome);
+    if(isHome)return;
+    const test=make(buttons,'button','Проверить связь','small primary'),note=make(row,'p','','note');
+    test.onclick=async()=>{
+      test.disabled=true;note.className='note';note.textContent='Проверяю…';
+      const action=d.actions.includes('uptime')?'uptime':d.actions[0];
+      try{const r=await check(d.id,action,test);note.textContent=r? (r.state==='ok'?'Связь установлена · '+r.ms+' мс':(r.data?.issues||[r.state]).map(explain).join(' · ')):'Ошибка связи';note.className='note '+(r?.state==='ok'?'ok':'warning')}
+      catch{note.textContent='Проверка не удалась'}finally{test.disabled=false}
+    };
+    if(d.publicKey){
+      const key=make(row,'details','');key.open=d.id===saved;
+      make(key,'summary','Открытые ключи');
+      for(const [name,value] of [['Диагностика',d.publicKey],['Операции · только для принудительного обработчика',d.opsPublicKey]]){
+        make(key,'small',name);const box=make(key,'textarea','','keys');box.value=value;box.readOnly=true;box.onclick=()=>box.select();
+      }
+    }
+    const checks=make(row,'details','');make(checks,'summary','Проверки · '+d.actions.length);
+    const actions=make(checks,'div','','actions');
+    for(const a of d.actions){const button=make(actions,'button',labels[a]||a,'small');button.onclick=()=>check(d.id,a,button)}
+  }
+  card({label:'Home Assistant',mode:db.home},'Встроенное подключение · администрирование',true);
+  for(const d of db.rows)card(d,[protocols[d.type],d.id,d.entity||d.host,d.published?'MCP':'Без MCP'].filter(Boolean).join(' · '));
+}
+$('addDevice').onclick=()=>open(null);
+$('closeDevice').onclick=()=>dialog.close();
+dialog.onclose=()=>{el('secret').value=''};
+$('removeDevice').onclick=()=>{if(confirm('Удалить '+editing.label+' из шлюза вместе с созданными для него ключами? На сервере останется открытый ключ.'))save({op:'remove',id:editing.id})};
+form.onchange=e=>{if(e.target===el('type'))protocol();renderFields()};
+el('entity').oninput=renderFields;
+request().then(j=>{db=j;paint()}).catch(()=>{$('policyInfo').textContent='Управление устройствами доступно только назначенному владельцу HA.';$('fallback').hidden=false});
+})();
+</script>

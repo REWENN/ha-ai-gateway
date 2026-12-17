@@ -60,10 +60,13 @@ export function parseConfig(raw) {
 }
 // Only built-in diagnostics. Custom probes may return private data or have side effects.
 export function diagnostics(t) {
+  if(t.type==='native')return ['state'];
   return [...(t.ssh?.actions ?? []), ...(t.https ? ['https'] : [])];
 }
 export function catalog(items) {
-  return Array.from(items.values(), ({id,actions,changes}) => changes ? {id,actions,changes} : {id,actions});
+  return Array.from(items.values(), ({id,actions,changes,label,type,mode}) => ({
+    id,actions,...(changes?{changes}:{}),...(label?{label,type,mode}:{})
+  }));
 }
 export function analyzePilot(data, now = Date.now()) {
   const age = now - Date.parse(data?.checked_utc);
@@ -106,22 +109,25 @@ export function timingReport(times) {
   }
   return {phases,issues};
 }
-export function probe(host) {
+export function probe(host,api) {
   return new Promise(resolve => {
     const start = performance.now();
     const times = {};
     const elapsed = () => performance.now()-start;
-    const req = request({hostname:host, path:'/', method:'HEAD', agent:false,
+    const headers={'User-Agent':'HA-AI-Gateway/0.6'};
+    if(api?.auth==='basic')headers.Authorization='Basic '+Buffer.from(api.user+':'+api.secret).toString('base64');
+    if(api?.auth==='bearer')headers.Authorization='Bearer '+api.secret;
+    const req = request({hostname:host,port:api?.port??443,path:api?.path??'/', method:api?'GET':'HEAD', agent:false,
       signal:AbortSignal.timeout(8000), rejectUnauthorized:true,
-      headers:{'User-Agent':'HA-AI-Gateway/0.2'}}, res => {
+      headers}, res => {
         times.headers = elapsed();
         const cert = res.socket.getPeerCertificate();
         const expiry = Date.parse(cert.valid_to);
         const days = Number.isFinite(expiry) ? Math.floor((expiry-Date.now())/86400000) : null;
         const {phases,issues} = timingReport(times);
-        if (res.statusCode < 200 || res.statusCode >= 400) issues.push('HTTP_'+res.statusCode);
+        if (res.statusCode < 200 || res.statusCode >= (api?300:400)) issues.push('HTTP_'+res.statusCode);
         if (days === null || days < 14) issues.push('TLS_RENEWAL');
-        res.resume();
+        res.destroy();
         resolve({host,ms:Math.round(times.headers),phases,http:res.statusCode,days,
           expires:days === null ? null : new Date(expiry).toISOString(),issues});
     });
@@ -141,7 +147,7 @@ export function probe(host) {
 export async function run(t,action,dir='/config') {
   if (action === 'pilot') return pilot(t.pilot);
   if (action === 'https') {
-    const sites = await Promise.all(t.https.map(probe));
+    const sites = await Promise.all(t.https.map(host=>probe(host,t.api)));
     return {sites,issues:sites.flatMap(s=>s.issues.map(i=>s.host+' '+i))};
   }
   return runSSH(t,action,{dir});

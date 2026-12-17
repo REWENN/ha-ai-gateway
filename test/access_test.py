@@ -25,7 +25,7 @@ llm = NS(API=API, Tool=object, ToolAnnotations=NS, ToolResult=NS, ToolInput=NS,
          LLM_API_ASSIST="assist", LLM_API_HOME_ASSISTANT="homeassistant",
          async_get_api=get_api, APIInstance=NS)
 stubs = {
-    "aiohttp": NS(), "homeassistant": ModuleType("homeassistant"),
+    "aiohttp": NS(ClientError=OSError, ClientTimeout=NS), "homeassistant": ModuleType("homeassistant"),
     "homeassistant.exceptions": NS(ConfigEntryNotReady=Exception, HomeAssistantError=RuntimeError),
     "homeassistant.helpers": NS(llm=llm, config_validation=NS(config_entry_only_config_schema=str)),
     "homeassistant.helpers.aiohttp_client": NS(async_get_clientsession=None),
@@ -72,6 +72,21 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.api.async_get_api_instance(self.ctx)).tools)
 
     async def test_admin_switch_live_and_user_bound(self):
+        class Policy:
+            mode = "read"
+
+            async def __aenter__(self):
+                return NS(status=200, json=self.read)
+
+            async def __aexit__(self, *_):
+                return False
+
+            async def read(self):
+                return {"mode": self.mode}
+
+        policy = Policy()
+        self.enterContext(patch.object(gw, "async_get_clientsession",
+                                      lambda _: NS(get=lambda *a, **kwargs: policy)))
         call = gw.HomeCallTool(None, self.entry, None)
         args = NS(tool_args={"tool": "admin", "arguments_json": '{"name":"example"}'})
 
@@ -80,6 +95,8 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual((await run())["error"], "full_access_disabled")
         self.entry.options["full_access"] = True
+        self.assertIn("error", await run())
+        policy.mode = "full"
         self.assertTrue((await run())["ok"])
         self.ctx.context.user_id = "bob"
         self.assertIn("error", await run())
@@ -92,6 +109,23 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
         self.entry.options["full_access"] = False
         self.assertEqual((await run())["error"], "full_access_disabled")
         self.assertEqual(len(self.calls), 1)
+
+    async def test_native_entity_roles_and_service_target(self):
+        self.enterContext(patch.dict(sys.modules, {"homeassistant.core": NS(Context=NS)}))
+        self.user.permissions = NS(check_entity=lambda entity, key: entity == "switch.lab")
+        self.user.id = "alice"
+        self.hass.states = NS(get=lambda _: NS(state="on", attributes={}))
+
+        async def service(domain, action, data, **kwargs):
+            self.calls.append((domain, action, data, kwargs["context"].user_id))
+
+        self.hass.services = NS(async_call=service)
+        job = dict(action="turn_on", entity="switch.lab", direct=False, mode="approval")
+        for invalid in [dict(mode="read"), dict(entity="switch.other"), dict(direct=True),
+                        dict(action="toggle"), dict(entity="all"), dict(entity="lock.door")]:
+            self.assertFalse((await gw._entity_action(self.hass, self.entry, {**job, **invalid}))["ok"])
+        self.assertTrue((await gw._entity_action(self.hass, self.entry, job))["ok"])
+        self.assertEqual(self.calls, [("switch", "turn_on", {"entity_id": "switch.lab"}, "alice")])
 
     async def test_no_direct_execution_by_default(self):
         tool = gw.ExecuteTool(None, self.entry, "key")

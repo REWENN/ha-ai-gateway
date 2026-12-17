@@ -28,7 +28,7 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
     return expected.length===actual.length && timingSafeEqual(expected,actual);
   }
   const jobs=new Map(), busy=new Set();
-  const view=({digest,...rest})=>rest;
+  const view=({digest,revision,...rest})=>rest;
   function state(j,value,error){
     j.state=value;
     if(error) j.error=error;
@@ -51,7 +51,8 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
     const {id,kind,name,text}=body;
     const t=items.get(id);
     const group=kind==='command'?'commands':'files';
-    if(!owner || (source==='mcp' && !changeIds.includes(id)) ||
+    if(!owner || (source==='mcp' && !changeIds.includes(id)) || (source==='agent' && t?.managed) ||
+      (kind!=='read' && t?.mode==='read') || (direct && t?.mode && t.mode!=='full') ||
       !['read','replace','rollback','command'].includes(kind) ||
       !t?.changes?.[group].includes(name)) failure(403,'DENIED');
     if(Object.keys(body).some(k=>!['id','kind','name'].includes(k) && !(k==='text' && kind==='replace')) ||
@@ -60,6 +61,7 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
     busy.add(id);
     try {
       const p=await invoke(t,{phase:'preview',kind,name,text});
+      if(items.get(id)!==t && (!items.get(id) || items.get(id).revision!==t.revision))failure(409,'STALE');
       if(p?.error)failure(409,knownErrors.includes(p.error)?p.error:'UNAVAILABLE');
       if(!validText(p?.detail))failure(502,'INVALID_PREVIEW');
       if(kind==='read'){
@@ -71,7 +73,7 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
       if(!/^[a-f0-9]{64}$/.test(p.digest) || (kind!=='command' &&
         (!validText(p.old)||!validText(p.text)||(kind==='replace'&&text!==p.text))))failure(502,'INVALID_PREVIEW');
       const j={request:randomUUID(),id,kind,name,source,mode:direct?'full':'approval',detail:p.detail,old:p.old,text:p.text,
-        digest:p.digest,expires:new Date(now()+600000).toISOString()};
+        digest:p.digest,revision:t.revision,expires:new Date(now()+600000).toISOString()};
       jobs.set(j.request,j);
       if(direct)return await execute(j);
       return state(j,'pending');
@@ -100,8 +102,7 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
     if(channel!=='agent' && channel!=='mcp' && !admin)failure(403,'OWNER_ONLY');
     if(match[2] && !admin)failure(403,'OWNER_ONLY');
     const j=jobs.get(match[1]);
-    if(!j || (!admin && j.source!==channel) ||
-      (channel==='mcp' && !changeIds.includes(j.id)))failure(404,'NOT_FOUND');
+    if(!j || (!admin && j.source!==channel))failure(404,'NOT_FOUND');
     if(!match[2] && method==='GET') return view(j);
     if(!match[2] || method!=='POST' || body!==undefined) failure(400,'INVALID');
     if(j.state!=='pending')failure(409,'CLOSED');
@@ -111,10 +112,13 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
     try{return await execute(j)}finally{busy.delete(j.id)}
   }
   async function execute(j){
+    const t=items.get(j.id);
+    if(!t || t.revision!==j.revision || t.mode==='read' || (j.mode==='full' && t.mode && t.mode!=='full'))
+      return state(j,'failed','STALE');
     state(j,'running');
     try{
       const answer=await invoke(items.get(j.id),{phase:'execute',digest:j.digest,
-        kind:j.kind,name:j.name,text:j.kind==='replace'?j.text:undefined});
+        kind:j.kind,name:j.name,text:j.kind==='replace'?j.text:undefined,direct:j.mode==='full'});
       if(answer?.applied===true)return state(j,'applied');
       if(knownErrors.includes(answer?.error))return state(j,'failed',answer.error);
     }catch{ /* Connection loss makes the outcome uncertain. Never retry automatically. */ }

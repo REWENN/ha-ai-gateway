@@ -1,0 +1,230 @@
+import {execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, rmdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {parseConfig,diagnostics} from './gateway.mjs';
+
+const validId = x=>typeof x==='string' && /^[a-z][a-z0-9_-]{0,39}$/.test(x);
+function requireValue(ok,code='INVALID_DEVICE'){
+  if(!ok)throw Object.assign(Error(code),{reason:code});
+}
+function names(values,limit=16){
+  requireValue(Array.isArray(values) && values.length<=limit && values.every(validId));
+  return [...new Set(values)];
+}
+const keyPattern=/^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]{40,1400}={0,2}$/;
+function save(file,data){
+  const tmp=file+'.'+randomUUID()+'.tmp';
+  writeFileSync(tmp,data,{flag:'wx',mode:0o600,flush:true});
+  renameSync(tmp,file);
+}
+function makeKeys(root,d){
+  const folder=join(root,d.keyId);
+  mkdirSync(folder,{mode:0o700});
+  const host=d.port===22?d.host:'['+d.host+']:'+d.port;
+  save(join(folder,'known_hosts'),host+' '+d.hostKey+'\n');
+  for(const name of [d.id,d.id+'.ops']){
+    execFileSync(process.platform==='win32'?'ssh-keygen.exe':'/usr/bin/ssh-keygen',
+      ['-q','-t','ed25519','-N','','-C','haig-'+name,'-f',join(folder,name+'.key')],
+      {windowsHide:true,timeout:6000,stdio:'ignore'});
+  }
+}
+function removeKeys(root,d){
+  if(!d?.keyId || !/^[0-9a-f-]{36}$/.test(d.keyId) || !validId(d.id))return;
+  const path=join(root,d.keyId);
+  for(const file of ['known_hosts',...['.key','.ops.key'].flatMap(s=>[d.id+s,d.id+s+'.pub'])]){
+    const p=join(path,file);
+    if(existsSync(p))unlinkSync(p);
+  }
+  if(existsSync(path))rmdirSync(path);
+}
+function toTarget(d,root,owner){
+  const {id,label,type,mode}=d;
+  requireValue(validId(id) && id!=='homeassistant' && typeof label==='string' &&
+    label.trim().length && label.length<=64 && !/[\p{C}]/u.test(label));
+  requireValue(['read','approval','full'].includes(mode));
+  const actions=names(d.actions);
+  const files=names(d.files),commands=names(d.commands);
+  const info={id,label,type,mode,revision:d.rev,managed:true};
+  if(type==='native'){
+    requireValue(typeof d.entity==='string' && /^(light|fan|switch|input_boolean|sensor|binary_sensor)\.[a-z0-9_]{1,100}$/.test(d.entity));
+    requireValue(!files.length && actions.length===1 && actions[0]==='state' &&
+      commands.every(c=>['turn_on','turn_off'].includes(c)));
+    if(/^(binary_)?sensor\./.test(d.entity))requireValue(!commands.length && mode==='read');
+    requireValue(mode==='read'||commands.length);
+    return {...info,entity:d.entity,actions,changes:commands.length?{files,commands}:undefined};
+  }
+  requireValue(['ssh','https','api'].includes(type));
+  if(type==='ssh'){
+    requireValue(['generated','existing'].includes(d.auth));
+    requireValue(mode==='read'||files.length||commands.length,'NO_OPERATIONS');
+    const ssh={host:d.host,user:d.user,port:d.port,actions};
+    if(actions.includes('service'))ssh.unit=d.unit;
+    const target={id,ssh};
+    if(files.length||commands.length)target.changes={files,commands};
+    const parsed=parseConfig({approver_id:owner,targets:[target]}).get(id);
+    if(d.auth==='generated'){
+      requireValue(typeof d.hostKey==='string' && keyPattern.test(d.hostKey),'HOST_KEY');
+      requireValue(/^[0-9a-f-]{36}$/.test(d.keyId));
+      parsed.keyDir=join(root,d.keyId);
+    }else{
+      requireValue(!['full','server','client','mcp-client','agent-client'].includes(id),'RESERVED');
+    }
+    return {...parsed,...info};
+  }
+  requireValue(mode==='read' && !files.length && !commands.length && actions.length===1 && actions[0]==='https');
+  const target=parseConfig({targets:[{id,https:[d.host]}]}).get(id);
+  if(type==='api'){
+    requireValue(Number.isInteger(d.port) && d.port>0 && d.port<=65535 &&
+      typeof d.path==='string' && /^\/[a-zA-Z0-9_/.~-]{0,200}$/.test(d.path) &&
+      !d.path.includes('..') && !d.path.includes('//'));
+    requireValue(['none','basic','bearer'].includes(d.auth));
+    if(d.auth!=='none')requireValue(typeof d.secret==='string' && /^[\x20-\x7e]{1,2048}$/.test(d.secret),'CREDENTIAL');
+    if(d.auth==='basic')requireValue(typeof d.user==='string' && /^[a-zA-Z0-9_.@-]{1,100}$/.test(d.user));
+    target.api={port:d.port,path:d.path,auth:d.auth,user:d.user,secret:d.secret};
+  }
+  return {...target,...info};
+}
+
+function normalize(input,old){
+  const d={};
+  for(const k of ['id','label','type','mode','host','port','user','auth','unit','hostKey','path','entity','files','commands','actions']){
+    if(input[k]!==undefined)d[k]=input[k];
+  }
+  d.rev=randomUUID();
+  if(d.type==='ssh' && d.auth==='generated'){
+    const same=old?.keyId && ['host','port','hostKey','user'].every(k=>d[k]===old[k]);
+    requireValue(!old?.keyId||same,'NEW_ID_REQUIRED');
+    d.keyId=same?old.keyId:randomUUID();
+  }
+  if(d.type==='api' && d.auth!=='none'){
+    const same=old && ['host','port','auth','user','path'].every(k=>d[k]===old[k]);
+    d.secret=input.secret || (same?old.secret:undefined);
+  }
+  return d;
+}
+
+export function devices(raw,items,root,log,bridgeStatus=()=>({})){
+  const owner=raw.approver_id, original=parseConfig(raw);
+  const path=join(root,'devices.json');
+  const visible=new Map(), changeIds=[],legacy=new Map();
+  let db=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{version:1,rows:[],overrides:[],home:'read',rev:randomUUID()};
+  function compile(data){
+    requireValue(data.version===1 && ['read','full'].includes(data.home));
+    const map=new Map(),ids=new Set(raw.mcp_targets||[]);
+    for(const [id,t] of original){
+      const o=data.overrides.find(r=>r.id===id);
+      const mayChange=raw.mcp_changes?.includes(id) || (!raw.mcp_targets?.includes(id) && t.changes);
+      const mode=o?.mode??(mayChange?'approval':'read');
+      requireValue(['read','approval','full'].includes(mode) && (mode==='read'||mayChange));
+      const actions=o? t.actions.filter(a=>o.actions.includes(a)):t.actions;
+      requireValue(actions.length);
+      const allowed=o&&t.changes?{
+        files:t.changes.files.filter(f=>o.files.includes(f)),
+        commands:t.changes.commands.filter(c=>o.commands.includes(c))
+      }:t.changes;
+      const label=o?.label??id;
+      requireValue(typeof label==='string' && label.trim().length && label.length<=64 && !/[\p{C}]/u.test(label));
+      const target={...t,label,actions,changes:allowed,mode,revision:o?.rev??'initial',
+        type:t.ssh?'ssh':t.https?'https':'pilot'};
+      if(o?.published===false)ids.delete(id);
+      else if(o?.published===true && diagnostics(t).length)ids.add(id);
+      map.set(id,target);
+    }
+    for(const d of data.rows){
+      requireValue(!map.has(d.id),'DUPLICATE');
+      const target=toTarget(d,root,owner);
+      if(target.entity)requireValue(![...map.values()].some(t=>t.entity===target.entity),'DUPLICATE');
+      map.set(d.id,target);
+      ids.add(d.id);
+    }
+    requireValue(map.size<=32,'LIMIT');
+    return {map,ids};
+  }
+  function apply(data,{map,ids}){
+    db=data;
+    items.clear(); visible.clear(); legacy.clear(); changeIds.length=0;
+    for(const [id,t] of map){
+      items.set(id,t);
+      if(original.has(id))legacy.set(id,t);
+      if(!ids.has(id))continue;
+      const actions=diagnostics(t).filter(a=>t.actions.includes(a));
+      const exposed={id,label:t.label,type:t.type,actions,mode:t.mode};
+      if(t.changes && (t.managed || raw.mcp_changes?.includes(id))){
+        changeIds.push(id);
+        exposed.changes={files:t.changes.files,commands:t.mode==='read'?[]:t.changes.commands};
+      }
+      visible.set(id,exposed);
+    }
+  }
+  apply(db,compile(db));
+  function list(){
+    const rows=[...items.values()].map(t=>{
+      const d=db.rows.find(x=>x.id===t.id);
+      if(d){
+        const {secret,keyId,...out}=d;
+        if(keyId)for(const [field,suffix] of [['publicKey','.key.pub'],['opsPublicKey','.ops.key.pub']]){
+          const file=join(root,keyId,d.id+suffix);
+          if(existsSync(file))out[field]=readFileSync(file,'utf8').trim();
+        }
+        return {...out,hasSecret:Boolean(secret),managed:true,published:true};
+      }
+      const base=original.get(t.id);
+      return {id:t.id,label:t.label,type:t.type,mode:t.mode,host:t.ssh?.host??t.https?.[0]??t.pilot,
+        port:t.ssh?.port,user:t.ssh?.user,actions:t.actions,files:t.changes?.files||[],commands:t.changes?.commands||[],
+        available:base.actions,policy:base.changes,published:visible.has(t.id),mayChange:Boolean(raw.mcp_changes?.includes(t.id))};
+    });
+    return {rows,home:db.home,rev:db.rev,bridge:bridgeStatus()};
+  }
+  function update(input){
+    requireValue(input && input.rev===db.rev,'STALE');
+    const data=structuredClone(db), {op,id}=input;
+    const idx=data.rows.findIndex(t=>t.id===id),old=data.rows[idx];
+    let row;
+    if(op==='home'){
+      requireValue(['full','read'].includes(input.mode));
+      data.home=input.mode;
+    }else if(op==='remove'){
+      requireValue(idx!==-1,'LOCKED');
+      data.rows.splice(idx,1);
+    }else if(op==='edit' && original.has(id)){
+      requireValue(Array.isArray(input.actions) && input.actions.every(a=>original.get(id).actions.includes(a)));
+      data.overrides=data.overrides.filter(o=>o.id!==id);
+      data.overrides.push({id,label:input.label,mode:input.mode,actions:input.actions,published:input.published===true,
+        commands:names(input.commands),files:names(input.files),rev:randomUUID()});
+    }else{
+      requireValue(op==='add'?!items.has(id):op==='edit' && idx!==-1,'DUPLICATE');
+      row=normalize(input,old);
+      if(old)requireValue(old.type===row.type && (row.type!=='ssh'||old.auth===row.auth),'NEW_ID_REQUIRED');
+      if(idx===-1)data.rows.push(row);else data.rows[idx]=row;
+    }
+    data.rev=randomUUID();
+    const compiled=compile(data);
+    mkdirSync(root,{recursive:true,mode:0o700});
+    try{
+      if(row?.keyId && !old?.keyId)makeKeys(root,row);
+      save(path,JSON.stringify(data));
+    }catch{
+      if(row?.keyId && !old?.keyId)removeKeys(root,row);
+      requireValue(false,'SAVE_FAILED');
+    }
+    apply(data,compiled);
+    if(op==='remove' && old.keyId)try{removeKeys(root,old)}catch{log({event:'key_cleanup_failed',id})}
+    log({event:'device',op,id:op==='home'?'homeassistant':id,mode:input.mode,at:new Date().toISOString()});
+    return list();
+  }
+  const owns=req=>Boolean(owner && req.headers['x-remote-user-id']===owner);
+  async function handler(req,send){
+    if(!owns(req))return send(403,{error:'OWNER_ONLY'});
+    try{
+      if(req.method==='GET')return send(200,list());
+      requireValue(req.method==='POST' && req.headers['x-gateway-request']==='1'
+        && !req.headers['transfer-encoding'] && Number(req.headers['content-length'])<=16384);
+      let body='';
+      req.setEncoding('utf8');
+      for await(const piece of req)body+=piece;
+      return send(200,update(JSON.parse(body)));
+    }catch(e){send(400,{error:e.reason||'INVALID_DEVICE'})}
+  }
+  return {visible,legacy,changeIds,owns,handler,list,update,get home(){return db.home}};
+}

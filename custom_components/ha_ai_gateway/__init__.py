@@ -1,7 +1,8 @@
-"""Read-only HA AI Gateway tools for Home Assistant's MCP server."""
+"""HA AI Gateway tools for Home Assistant's MCP server."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import ssl
@@ -17,7 +18,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 DOMAIN = "ha_ai_gateway"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 BASE = "https://local-ai-gateway:8444/v1"
-CHECKS = ("service", "disk", "inodes", "memory", "cpu", "uptime", "failed", "https")
+CHECKS = ("service", "disk", "inodes", "memory", "cpu", "uptime", "failed", "https", "state")
 WRITE = llm.ToolAnnotations(read_only=False, destructive=True, idempotent=False, open_world=True)
 SAFE_HOME = {"homeassistant__GetLiveContext", "llm__GetDateTime", "todo__get_items"}
 
@@ -41,7 +42,7 @@ class GatewayTool(llm.Tool):
         read_only=True, destructive=False, idempotent=True, open_world=True
     )
     name = "ha_ai_gateway__targets"
-    description = "List permitted server IDs and read-only checks in HA AI Gateway."
+    description = "List devices, checks and access modes. Only direct=true allows immediate execution."
 
     direct = False
 
@@ -88,7 +89,10 @@ class GatewayTool(llm.Tool):
                 data = await response.json()
                 if method == "GET" and isinstance(data, list):
                     full = await self.full(hass, llm_context)
-                    data = {"targets": data, "full_access": full, "direct_execution": bool(full and self.full_key)}
+                    for target in data:
+                        target["direct"] = bool(full and self.full_key and target.get("mode") == "full")
+                    data = {"targets": data, "full_access": full,
+                            "direct_execution": any(t["direct"] for t in data)}
                 if not isinstance(data, dict):
                     raise ValueError
                 return llm.ToolResult(data=data, error=response.status != 200)
@@ -186,6 +190,19 @@ class HomeTool(GatewayTool):
     parameters = probatio.Schema({probatio.Optional("tool"): str})
     invoke = False
 
+    async def full(self, hass, context):
+        if not await super().full(hass, context):
+            return False
+        try:
+            async with async_get_clientsession(hass).get(
+                BASE + "/home", ssl=self.tls, allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=5)
+            ) as response:
+                return (response.status == 200 and (await response.json()).get("mode") == "full"
+                        and await super().full(hass, context))
+        except (aiohttp.ClientError, TimeoutError, ValueError, AttributeError):
+            return False
+
     async def async_call(self, hass, tool_input, llm_context):
         if not await self.full(hass, llm_context):
             return llm.ToolResult(data={"error": "full_access_disabled"}, error=True)
@@ -260,6 +277,60 @@ class GatewayAPI(llm.API):
         )
 
 
+async def _entity_action(hass, entry, job):
+    """Only explicit entities. No templates, area selectors, arbitrary services or payloads."""
+    from homeassistant.core import Context
+
+    entity, action = job["entity"], job["action"]
+    if not re.fullmatch(r"(light|switch|fan|input_boolean|sensor|binary_sensor)\.[a-z0-9_]{1,100}", entity):
+        return {"ok": False}
+    domain = entity.split(".")[0]
+    write = action != "state"
+    if write and (action not in ("turn_on", "turn_off") or domain in ("sensor", "binary_sensor")
+                  or job["mode"] not in ("approval", "full")):
+        return {"ok": False}
+    user = await hass.auth.async_get_user(entry.data["user_id"])
+    if not user or not user.is_active or not user.permissions.check_entity(entity, "control" if write else "read"):
+        return {"ok": False}
+    if job["direct"] and not (job["mode"] == "full" and user.is_admin and entry.options.get("full_access") is True):
+        return {"ok": False}
+    state = hass.states.get(entity)
+    if state is None:
+        return {"ok": False}
+    if write:
+        await hass.services.async_call(domain, action, {"entity_id": entity}, blocking=True,
+                                       context=Context(user_id=user.id))
+        state = hass.states.get(entity)
+    return {"ok": True, "state": state.state if state else "unknown",
+            "unit": state.attributes.get("unit_of_measurement") if state else None}
+
+
+async def _worker(hass, entry, tls, key):
+    """Pull a single operation at a time. Never replay a service call on disconnection."""
+    session = async_get_clientsession(hass)
+    result = None
+    while True:
+        try:
+            async with session.post(
+                BASE + "/bridge", ssl=tls, allow_redirects=False,
+                headers={"Authorization": "Bearer " + key},
+                json={"result": result, "full": entry.options.get("full_access") is True},
+                timeout=aiohttp.ClientTimeout(total=24),
+            ) as response:
+                response.raise_for_status()
+                job = await response.json()
+            result = None
+            if not job:
+                continue
+            try:
+                outcome = await _entity_action(hass, entry, job)
+            except (HomeAssistantError, ValueError, KeyError, TypeError, TimeoutError):
+                outcome = {"ok": False}
+            result = {"token": job["token"], **outcome}
+        except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError, HomeAssistantError):
+            await asyncio.sleep(4)
+
+
 def _credentials(directory):
     key_path = directory / "full.key"
     key = key_path.read_text(encoding="ascii").strip() if key_path.exists() else None
@@ -277,6 +348,8 @@ async def async_setup_entry(hass, entry):
     entry.async_on_unload(llm.async_register_api(hass, api))
     home = SafeHomeAPI(hass=hass, id=DOMAIN + "_safe", name="HA AI Gateway · Assist (read only)")
     entry.async_on_unload(llm.async_register_api(hass, home))
+    if key:
+        entry.async_create_background_task(hass, _worker(hass, entry, tls, key), "HA AI Gateway devices")
 
 
 async def async_unload_entry(hass, entry):

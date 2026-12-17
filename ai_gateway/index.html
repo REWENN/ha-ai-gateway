@@ -17,11 +17,14 @@ p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-he
 </style>
 <main><header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><rect x="14" y="3" width="12" height="10" rx="3"/><path d="M20 13v7H8v6m12-6h12v6"/><rect x="2" y="26" width="12" height="10" rx="3"/><rect x="26" y="26" width="12" height="10" rx="3"/></svg><h1>HA AI Gateway</h1><small>Доступ настраивается в интеграции HA</small></header>
 <section><h2>Заявки <button id="refresh">Обновить</button></h2><div id="queue" aria-live="polite"></div></section>
-<section><h2>Узлы</h2><div id="targets">Подключение…</div></section>
+<!-- DEVICES -->
+<section id="fallback" hidden><h2>Узлы</h2><div id="targets">Подключение…</div></section>
 <section><h2>Результаты этой сессии</h2><div id="log" aria-live="polite"><small>Выберите проверку. Результаты будут доступны до перезагрузки страницы.</small></div></section></main>
 <script>
 const labels={https:'HTTPS',pilot:'Отчёт пилота',disk:'Диск',memory:'Память',uptime:'Время работы',failed:'Сбои служб',cpu:'Нагрузка CPU',inodes:'Иноды',service:'Статус службы'};
 const errors={SSH_FORMAT:'Ответ не соответствует формату проверки',SSH_HOST_KEY:'Ключ SSH узла не совпадает или неизвестен',SSH_AUTH:'Не удалось подтвердить доступ по SSH',SSH_CONNECT:'Не удалось подключиться по SSH',SSH_DNS:'Не удалось найти адрес узла',SSH_TIMEOUT:'Истекло время ожидания SSH',SSH_BINARY_MISSING:'Клиент SSH не найден',SSH_REMOTE:'Удалённая команда завершилась с ошибкой',SSH_ERROR:'Ошибка SSH',SSH_OUTPUT_LIMIT:'Превышен лимит вывода SSH',SSH_CONFIG:'Ошибка настройки SSH',SERVICE_INACTIVE:'Служба не активна',FAILED_UNITS:'Есть сбойные службы',DISK_LOW:'Мало свободного места на диске',INODES_LOW:'Мало свободных инодов',MEMORY_LOW:'Мало свободной памяти'};
+labels.state='Состояние HA';
+errors.HA_ENTITY_UNAVAILABLE='Проверьте ID объекта и права в HA';
 function explain(code){return Object.prototype.hasOwnProperty.call(errors,code)?errors[code]+' ('+code+')':String(code)}
 const states={ok:'Выполнено',warning:'Требует внимания',busy:'Узел занят',denied:'Запрещено',error:'Ошибка'};
 const targets=document.querySelector('#targets'), log=document.querySelector('#log');
@@ -38,6 +41,7 @@ async function check(id,op,button){
     if(!r.state)throw Error();
     badge.className=r.state;badge.textContent=states[r.state]||'Неизвестный статус';
     const d=r.data||{};
+    if(d.metrics?.state!==undefined)make(box,'p','Состояние · '+[d.metrics.state,d.metrics.unit].filter(Boolean).join(' '));
     if(d.sites)for(const s of d.sites){
       make(box,'p',s.host+' · '+(s.http?'HTTP '+s.http+' · TLS ещё '+(s.days??'—')+' дн.':'Нет ответа')+' · '+s.ms+' мс');
       const p=s.phases;
@@ -46,7 +50,8 @@ async function check(id,op,button){
     if(d.checkedAt)make(box,'p','SSH '+(d.ssh?'✓':'×')+' · Caddy '+d.caddy+' · APT по кэшу '+(d.updatesCached??'—')+' · возраст списка '+(d.aptAgeHours??'—')+' ч');
     if(d.output!==undefined)make(box,'pre',(d.output||'Нет записей')+(d.truncated?'\n… Вывод сокращён':''));
     if(d.issues?.length)make(box,'p',d.issues.map(explain).join(' · '),'warning');
-    make(box,'small',new Date(r.at).toLocaleTimeString()+' · '+r.ms+' мс · '+String(r.request||'').slice(0,8));
+    make(box,'small',[r.at&&new Date(r.at).toLocaleTimeString(),r.ms!=null&&r.ms+' мс',String(r.request||'').slice(0,8)].filter(Boolean).join(' · '));
+    return r;
   }catch{badge.textContent='Ошибка связи';badge.className='error'}
   finally{button.disabled=false}
 }
@@ -100,4 +105,6 @@ async function loadQueue(){
 }
 refresh.onclick=loadQueue;
 loadQueue();
-</script></html>
+</script>
+<!-- DEVICES_SCRIPT -->
+</html>

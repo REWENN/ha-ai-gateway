@@ -1,0 +1,62 @@
+import {randomUUID,timingSafeEqual} from 'node:crypto';
+
+// Core pulls typed HA operations over mTLS. No inbound Core port or admin API token.
+export function bridge(items,key){
+  const pending=new Map();
+  let notify,lastSeen=0,master=false;
+  async function handler(req,send){
+    const auth=Buffer.from(req.headers.authorization||''), correct=Buffer.from('Bearer '+key);
+    if(!key || auth.length!==correct.length || !timingSafeEqual(auth,correct))
+      return send(403,{error:'forbidden'});
+    if(req.method!=='POST' || !(Number(req.headers['content-length'])<=8192))return send(400,{error:'invalid'});
+    try{
+      let raw='';req.setEncoding('utf8');
+      for await(const part of req)raw+=part;
+      const {result,full}=JSON.parse(raw);
+      lastSeen=Date.now(); master=full===true;
+      const job=pending.get(result?.token);
+      if(job?.sent)job.finish(result.ok===true?{ok:true,state:String(result.state).slice(0,200),
+        unit:typeof result.unit==='string'?result.unit.slice(0,40):undefined}:{ok:false});
+      if(![...pending.values()].some(j=>!j.sent)){
+        if(notify)return send(409,{error:'busy'});
+        await new Promise(resolve=>{
+          const timer=setTimeout(()=>{notify=null;resolve()},15000);
+          notify=()=>{clearTimeout(timer);notify=null;resolve()};
+        });
+      }
+      for(const j of pending.values()){
+        if(j.sent)continue;
+        if(items.get(j.target.id)?.revision!==j.target.revision){j.finish({ok:false});continue}
+        j.sent=true;
+        return send(200,j.payload);
+      }
+      send(200,{});
+    }catch{send(400,{error:'invalid'})}
+  }
+  function invoke(target,action,direct=false){
+    if(!key||pending.size>=8||!target.entity || !['state','turn_on','turn_off'].includes(action))
+      return Promise.reject(Error('BRIDGE_UNAVAILABLE'));
+    const token=randomUUID();
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{pending.delete(token);reject(Error('TIMEOUT'))},17000);
+      pending.set(token,{target,payload:{token,action,entity:target.entity,mode:target.mode,direct},
+        finish(result){clearTimeout(timer);pending.delete(token);resolve(result)}});
+      notify?.();
+    });
+  }
+  async function run(t){
+    const r=await invoke(t,'state');
+    return r.ok?{metrics:{state:r.state,unit:r.unit},issues:['unavailable','unknown'].includes(r.state)?['HA_UNAVAILABLE']:[]}
+      :{issues:['HA_ENTITY_UNAVAILABLE']};
+  }
+  async function operation(t,p){
+    if(p.kind!=='command'||!t.changes.commands.includes(p.name))return {error:'DENIED'};
+    const detail=t.entity+' · '+p.name;
+    const digest=t.revision.replaceAll('-','').repeat(2);
+    if(p.phase==='preview')return {detail,digest};
+    if(p.digest!==digest)return {error:'STALE'};
+    const r=await invoke(t,p.name,p.direct);
+    return r.ok?{applied:true}:{error:'COMMAND_FAILED'};
+  }
+  return {handler,run,operation,status:()=>({online:Date.now()-lastSeen<40000,master:master && Date.now()-lastSeen<40000})};
+}

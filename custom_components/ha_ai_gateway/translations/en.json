@@ -10,7 +10,7 @@
       },
       "confirm": {
         "title": "Enable full access?",
-        "description": "All MCP clients of the linked user will be able to administer HA, including automations and hidden devices, and run configured server operations without approval. Access persists until disabled."
+        "description": "All MCP clients of the linked account can directly operate devices marked for full access. If Home Assistant itself is marked for full access, they can administer HA including automations and hidden devices. Access persists until disabled."
       }
     },
     "error": {

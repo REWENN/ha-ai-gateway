@@ -1,11 +1,13 @@
 import { changes,remote } from './changes.mjs';
+import {devices} from './devices.mjs';
+import {bridge} from './bridge.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import { existsSync, readFileSync as read } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseConfig, catalog, gateway, run, diagnostics } from './gateway.mjs';
 
-export function makeHandler(items, execute, source, allowed, page, requests) {
+export function makeHandler(items, execute, source, allowed, page, requests,registry,link) {
   return async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -16,62 +18,72 @@ export function makeHandler(items, execute, source, allowed, page, requests) {
       res.end(body);
     };
     if (!allowed(req)) return send(403,{error:'forbidden'});
+    if(registry && source==='ingress' && req.url==='/v1/devices')return registry.handler(req,send);
+    if(registry && source==='mcp' && req.url==='/v1/home' && req.method==='GET')return send(200,{mode:registry.home});
+    if(link && source==='mcp' && req.url==='/v1/bridge')return link.handler(req,send);
     if (requests && req.url.startsWith('/v1/requests'))return requests(req,source,send);
     if (page && req.method==='GET' && req.url==='/') {
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
       return res.end(page);
     }
-    if (req.method==='GET' && req.url==='/v1/targets') return send(200,catalog(items));
+    const restricted=source==='ingress' && registry && !registry.owns(req);
+    if (req.method==='GET' && req.url==='/v1/targets') return send(200,catalog(restricted?registry.legacy:items));
     const match = /^\/v1\/check\/([a-z][a-z0-9_-]{0,39})\/([a-z][a-z0-9_]{0,30})$/.exec(req.url);
     if (!match) return send(404,{error:'not_found'});
     if (req.method!=='POST' || req.headers['x-gateway-request']!=='1' ||
         req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0)!==0)
       return send(400,{error:'empty_post_required'});
     try {
+      if((source==='agent' && !items.has(match[1])) || (restricted && !registry.legacy.has(match[1])))
+        return send(403,{state:'denied'});
       const r = await execute(match[1],match[2],source);
       send(({denied:403,busy:429,error:502})[r.state] ?? 200,r);
     } catch { send(500,{error:'internal'}); }
   };
 }
-export function mcpHandler(items,ids,execute,log,requests,changeIds=[]) {
-  const visible = new Map(ids.map(id=>[id,{id,actions:diagnostics(items.get(id)),
+export function mcpHandler(items,ids,execute,log,requests,changeIds=[],registry,link) {
+  const visible = registry?.visible ?? new Map(ids.map(id=>[id,{id,actions:diagnostics(items.get(id)),
     changes:changeIds.includes(id)?items.get(id).changes:undefined}]));
   async function check(id,action) {
     if (!visible.get(id)?.actions.includes(action)) {
       log({source:'mcp',at:new Date().toISOString(),state:'denied'});
       return {state:'denied'};
     }
-    const {data,...result} = await execute(id,action,'mcp');
     const unit = action==='service' ? items.get(id).ssh.unit : undefined;
+    const {data,...result} = await execute(id,action,'mcp');
     const uptime = action==='uptime' ? data?.output?.match(/\bup\s+([0-9a-z: ,]+?),\s+\d+ users?\b/)?.[1] : undefined;
     return {...result,data:{unit,uptime,metrics:data?.metrics,sites:data?.sites,issues:data?.issues}};
   }
-  return makeHandler(visible,check,'mcp',r=>r.socket.authorized,null,changeIds.length?requests:null);
+  return makeHandler(visible,check,'mcp',r=>r.socket.authorized,null,registry||changeIds.length?requests:null,registry,link);
 }
-export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record))) {
+export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record)),root) {
   const items = parseConfig(raw);
-  const execute = gateway(items,log,(t,a)=>run(t,a,dir));
-  const changeIds=raw.mcp_changes ?? [];
-  const fullKey=changeIds.length && existsSync(dir+'/full.key') ? read(dir+'/full.key','utf8').trim() : undefined;
-  const requests=changes(items,raw.approver_id,(t,p)=>remote(t,dir,p),log,Date.now,changeIds,fullKey);
-  const page = read(new URL('./index.html',import.meta.url));
+  const fullKey=existsSync(dir+'/full.key') ? read(dir+'/full.key','utf8').trim() : undefined;
+  const link=bridge(items,fullKey);
+  const registry=root?devices(raw,items,root,log,link.status):null;
+  const execute = gateway(items,log,(t,a)=>t.entity?link.run(t):run(t,a,t.keyDir??dir));
+  const changeIds=registry?.changeIds ?? raw.mcp_changes ?? [];
+  const requests=changes(items,raw.approver_id,(t,p)=>t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p),log,Date.now,changeIds,fullKey);
+  const [deviceUI,deviceScript]=read(new URL('./devices.html',import.meta.url),'utf8').split('<script>');
+  const page = read(new URL('./index.html',import.meta.url),'utf8')
+    .replace('<!-- DEVICES -->',()=>deviceUI).replace('<!-- DEVICES_SCRIPT -->',()=>'<script>'+deviceScript);
   const ingress = http.createServer({headersTimeout:5000,requestTimeout:10000},
-    makeHandler(items,execute,'ingress',r=>r.socket.remoteAddress==='172.30.32.2',page,requests));
+    makeHandler(items,execute,'ingress',r=>r.socket.remoteAddress==='172.30.32.2',page,requests,registry));
   const listenTLS = (trust,handler)=>https.createServer({
     cert:read(dir+'/server.crt'),key:read(dir+'/server.key'),ca:read(dir+'/'+trust),
     requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.3',handshakeTimeout:6000,
     headersTimeout:5000,requestTimeout:10000
   },handler);
   const agent = raw.agent_enabled === true ? listenTLS('client-ca.crt',
-    makeHandler(items,execute,'agent',r=>r.socket.authorized,null,requests)) : null;
-  const mcp = raw.mcp_targets?.length ? listenTLS('mcp-client.crt',
-    mcpHandler(items,raw.mcp_targets,execute,log,requests,changeIds)) : null;
+    makeHandler(registry?.legacy??items,execute,'agent',r=>r.socket.authorized,null,requests)) : null;
+  const mcp = raw.mcp_targets?.length || (registry && existsSync(dir+'/mcp-client.crt')) ? listenTLS('mcp-client.crt',
+    mcpHandler(items,raw.mcp_targets??[],execute,log,requests,changeIds,registry,link)) : null;
   return {ingress,agent,mcp};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const raw = JSON.parse(read('/config/targets.json','utf8'));
-    const {ingress,agent,mcp} = build(raw);
+    const {ingress,agent,mcp} = build(raw,'/config',undefined,'/data/haig-devices');
     ingress.listen(8099,'0.0.0.0');
     agent?.listen(8443,'0.0.0.0');
     mcp?.listen(8444,'0.0.0.0');
