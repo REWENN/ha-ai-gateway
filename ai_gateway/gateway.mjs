@@ -16,11 +16,12 @@ function check(condition, code = 'INVALID_CONFIG') {
 export function parseConfig(raw) {
   check(Array.isArray(raw?.targets) && raw.targets.length <= 32);
   check(raw.agent_enabled === undefined || typeof raw.agent_enabled === 'boolean');
-  check(Object.keys(raw).every(k=>['targets','agent_enabled'].includes(k)));
+  check(Object.keys(raw).every(k=>['targets','agent_enabled','approver_id'].includes(k)));
+  check(raw.approver_id===undefined || (typeof raw.approver_id==='string' && /^[a-f0-9]{32}$/.test(raw.approver_id)));
   const items = new Map();
   for (const t of raw.targets) {
     check(validName(t?.id) && !items.has(t.id));
-    check(Object.keys(t).every(k=>['id','pilot','https','ssh'].includes(k)));
+    check(Object.keys(t).every(k=>['id','pilot','https','ssh','changes'].includes(k)));
     const actions = [];
     if (t.https !== undefined) {
       check(Array.isArray(t.https) && t.https.length > 0 && t.https.length <= 8 &&
@@ -38,13 +39,17 @@ export function parseConfig(raw) {
       check(validActions(t.ssh));
       actions.push(...new Set(t.ssh.actions),...Object.keys(t.ssh.probes||{}));
     }
+    if(t.changes!==undefined){
+      check(raw.approver_id && t.ssh && t.changes && Object.keys(t.changes).every(k=>['commands','files'].includes(k)));
+      for(const names of [t.changes.files,t.changes.commands]) check(Array.isArray(names) && names.length<=16 && names.every(validName));
+    }
     check(actions.length > 0);
     items.set(t.id, { ...t, actions });
   }
   return items;
 }
 export function catalog(items) {
-  return Array.from(items.values(), ({id,actions}) => ({id,actions}));
+  return Array.from(items.values(), ({id,actions,changes}) => changes ? {id,actions,changes} : {id,actions});
 }
 export function analyzePilot(data, now = Date.now()) {
   const age = now - Date.parse(data?.checked_utc);

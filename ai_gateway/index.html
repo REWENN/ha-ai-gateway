@@ -13,8 +13,10 @@ button:hover,button:focus{border-color:#67ddc4}button:disabled{opacity:.5;cursor
 #log article{background:#192730;border:1px solid #33434e;padding:18px;border-radius:12px;margin-bottom:12px}
 p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-height:320px;overflow:auto;color:#c9dbe9}
 .ok{color:#77e1c4}.warning,.busy{color:#ffd27a}.error,.denied{color:#ff9999}
+#queue small{overflow-wrap:anywhere} .preview{background:#0b141a;padding:12px;border-radius:8px;tab-size:4} #refresh{font-size:13px;padding:5px 10px;margin-left:10px}
 </style>
-<main><header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><rect x="14" y="3" width="12" height="10" rx="3"/><path d="M20 13v7H8v6m12-6h12v6"/><rect x="2" y="26" width="12" height="10" rx="3"/><rect x="26" y="26" width="12" height="10" rx="3"/></svg><h1>HA AI Gateway</h1><small>Только чтение</small></header>
+<main><header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><rect x="14" y="3" width="12" height="10" rx="3"/><path d="M20 13v7H8v6m12-6h12v6"/><rect x="2" y="26" width="12" height="10" rx="3"/><rect x="26" y="26" width="12" height="10" rx="3"/></svg><h1>HA AI Gateway</h1><small>Изменения по заявке</small></header>
+<section><h2>Заявки <button id="refresh">Обновить</button></h2><div id="queue" aria-live="polite"></div></section>
 <section><h2>Узлы</h2><div id="targets">Подключение…</div></section>
 <section><h2>Результаты этой сессии</h2><div id="log" aria-live="polite"><small>Выберите проверку. Результаты будут доступны до перезагрузки страницы.</small></div></section></main>
 <script>
@@ -55,4 +57,46 @@ fetch('./v1/targets').then(r=>r.json()).then(list=>{
     for(const a of t.actions){const b=make(row,'button',labels[a]||a);b.onclick=()=>check(t.id,a,b)}
   }
 }).catch(()=>{targets.textContent='Не удалось получить список узлов'});
+const queue=document.querySelector('#queue'), refresh=document.querySelector('#refresh');
+const stages={pending:'Ожидает решения',running:'Выполняется',applied:'Выполнено',failed:'Ошибка',unknown:'Проверьте результат вручную',expired:'Срок истёк',rejected:'Отклонено'};
+const kinds={replace:'Запись файла',rollback:'Откат файла',command:'Команда'};
+async function decide(j,action,row){
+  if(action==='approve'&&!confirm('Выполнить «'+kinds[j.kind]+'» на '+j.id+'?\n'+j.detail+'\nЗаявка '+j.request))return;
+  row.querySelectorAll('button').forEach(b=>b.disabled=true);
+  try{
+    const r=await fetch('./v1/requests/'+j.request+'/'+action,{method:'POST',headers:{'X-Gateway-Request':'1'}});
+    if(!r.ok)throw Error();
+    await loadQueue();
+  } catch {make(row,'p','Обновите список и проверьте статус. Не повторяйте операцию вслепую.','warning')}
+}
+async function loadQueue(){
+  refresh.disabled=true;
+  try{
+    const r=await fetch('./v1/requests',{cache:'no-store'});
+    if(!r.ok){queue.textContent=r.status===403?'Решения доступны только назначенному владельцу HA.':'Очередь недоступна.';return}
+    const jobs=await r.json();queue.replaceChildren();
+    if(!jobs.length)make(queue,'small','Заявок пока нет. Обновите список после запроса агента.');
+    for(const j of jobs){
+      const row=make(queue,'article','');
+      make(row,'strong',j.id+' · '+kinds[j.kind]+' · '+j.name);
+      make(row,'span',stages[j.state]||j.state,j.state==='applied'?'ok':'warning');
+      make(row,'p',j.detail);make(row,'small',j.request+' · до '+new Date(j.expires).toLocaleTimeString());
+      if(j.error)make(row,'p',j.error,'error');
+      if(j.state==='pending'){
+        if(j.kind!=='command'){
+          for(const [key,title] of [['old','До'],['text','После']]){
+            make(row,'small',title+' · '+new TextEncoder().encode(j[key]).length+' байт');
+            make(row,'pre',j[key]||'⟨Пустой файл⟩','preview');
+            if(j[key].endsWith('\n'))make(row,'small','Перенос строки в конце файла');
+          }
+        }
+        make(row,'button','Подтвердить','ok').onclick=()=>decide(j,'approve',row);
+        make(row,'button','Отклонить').onclick=()=>decide(j,'reject',row);
+      }
+    }
+  }catch{queue.textContent='Ошибка связи. Обновите список, чтобы проверить статус.'}
+  finally{refresh.disabled=false}
+}
+refresh.onclick=loadQueue;
+loadQueue();
 </script></html>

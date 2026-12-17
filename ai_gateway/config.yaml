@@ -1,7 +1,7 @@
 name: HA AI Gateway
 slug: ai_gateway
-version: "0.2.0"
-description: Read-only HTTPS, pilot and SSH diagnostics for Home Assistant and paired agents
+version: "0.3.0"
+description: SSH diagnostics and owner-approved maintenance for Home Assistant
 arch:
   - aarch64
   - amd64

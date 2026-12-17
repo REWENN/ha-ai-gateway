@@ -23,7 +23,7 @@ try {
     $rsa.Dispose()
   }
   $env:HA_GATEWAY_TEST_DIR=$dir
-  $suites = @("$PSScriptRoot/gateway.test.mjs", "$PSScriptRoot/ssh.test.mjs")
+  $suites = @("$PSScriptRoot/gateway.test.mjs", "$PSScriptRoot/ssh.test.mjs", "$PSScriptRoot/changes.test.mjs")
   if ($WithSsh) { $suites += "$PSScriptRoot/ssh.integration.mjs" }
   node --test @suites
   if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }

@@ -1,10 +1,11 @@
+import { changes,remote } from './changes.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import { readFileSync as read } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseConfig, catalog, gateway, run } from './gateway.mjs';
 
-export function makeHandler(items, execute, source, allowed, page) {
+export function makeHandler(items, execute, source, allowed, page, requests) {
   return async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -14,6 +15,7 @@ export function makeHandler(items, execute, source, allowed, page) {
       res.end(JSON.stringify(obj));
     };
     if (!allowed(req)) return send(403,{error:'forbidden'});
+    if (requests && req.url.startsWith('/v1/requests'))return requests(req,source,send);
     if (page && req.method==='GET' && req.url==='/') {
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
       return res.end(page);
@@ -33,14 +35,15 @@ export function makeHandler(items, execute, source, allowed, page) {
 export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record))) {
   const items = parseConfig(raw);
   const execute = gateway(items,log,(t,a)=>run(t,a,dir));
+  const requests=changes(items,raw.approver_id,(t,p)=>remote(t,dir,p),log);
   const page = read(new URL('./index.html',import.meta.url));
   const ingress = http.createServer({headersTimeout:5000,requestTimeout:10000},
-    makeHandler(items,execute,'ingress',r=>r.socket.remoteAddress==='172.30.32.2',page));
+    makeHandler(items,execute,'ingress',r=>r.socket.remoteAddress==='172.30.32.2',page,requests));
   const agent = raw.agent_enabled === true ? https.createServer({
     cert:read(dir+'/server.crt'),key:read(dir+'/server.key'),ca:read(dir+'/client-ca.crt'),
     requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.3',handshakeTimeout:6000,
     headersTimeout:5000,requestTimeout:10000
-  },makeHandler(items,execute,'agent',r=>r.socket.authorized)) : null;
+  },makeHandler(items,execute,'agent',r=>r.socket.authorized,null,requests)) : null;
   return {ingress,agent};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
