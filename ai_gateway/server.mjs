@@ -1,3 +1,4 @@
+import {startManaged} from './setup.mjs';
 import { changes,remote } from './changes.mjs';
 import {devices} from './devices.mjs';
 import {bridge} from './bridge.mjs';
@@ -64,9 +65,9 @@ export function mcpHandler(items,ids,execute,log,requests,changeIds=[],registry,
   }
   return makeHandler(visible,check,'mcp',r=>r.socket.authorized,null,registry||changeIds.length?requests:null,registry,link);
 }
-export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record)),root) {
+export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record)),root,pair,allowIngress) {
   const items = parseConfig(raw);
-  const fullKey=existsSync(dir+'/full.key') ? read(dir+'/full.key','utf8').trim() : undefined;
+  const fullKey=pair?.full??(existsSync(dir+'/full.key') ? read(dir+'/full.key','utf8').trim() : undefined);
   let registry;
   const link=bridge(items,fullKey,()=>registry?.shell.closeAll());
   registry=root?devices(raw,items,root,log,link.status):null;
@@ -75,27 +76,33 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
   const requests=changes(items,raw.approver_id,(t,p)=>t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p),log,Date.now,changeIds,fullKey,registry?.shell);
   const [deviceUI,deviceScript]=read(new URL('./devices.html',import.meta.url),'utf8').split('<script>');
   const page = read(new URL('./index.html',import.meta.url),'utf8')
+    .replace('<!-- SETUP -->',pair?'<p style="margin-top:32px"><a style="color:#85efcf" href="./setup">Повторное сопряжение с HA</a></p>':'')
     .replace('<!-- DEVICES -->',()=>deviceUI).replace('<!-- DEVICES_SCRIPT -->',()=>'<script>'+deviceScript);
   const ingress = http.createServer({headersTimeout:5000,requestTimeout:10000},
-    makeHandler(items,execute,'ingress',r=>r.socket.remoteAddress==='172.30.32.2',page,requests,registry));
+    makeHandler(items,execute,'ingress',allowIngress??(r=>r.socket.remoteAddress==='172.30.32.2'),page,requests,registry));
   const listenTLS = (trust,handler)=>https.createServer({
-    cert:read(dir+'/server.crt'),key:read(dir+'/server.key'),ca:read(dir+'/'+trust),
+    cert:pair?.cert??read(dir+'/server.crt'),key:pair?.key??read(dir+'/server.key'),ca:pair?.client??read(dir+'/'+trust),
     requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.3',handshakeTimeout:6000,
     headersTimeout:5000,requestTimeout:10000
   },handler);
   const agent = raw.agent_enabled === true ? listenTLS('client-ca.crt',
     makeHandler(registry?.legacy??items,execute,'agent',r=>r.socket.authorized,null,requests)) : null;
-  const mcp = raw.mcp_targets?.length || (registry && existsSync(dir+'/mcp-client.crt')) ? listenTLS('mcp-client.crt',
+  const mcp = pair || raw.mcp_targets?.length || (registry && existsSync(dir+'/mcp-client.crt')) ? listenTLS('mcp-client.crt',
     mcpHandler(items,raw.mcp_targets??[],execute,log,requests,changeIds,registry,link)) : null;
-  return {ingress,agent,mcp};
+  return {ingress,agent,mcp,registry};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
+    if(!existsSync('/config/targets.json')){
+      startManaged(build);
+      console.log('HA AI Gateway 0.8.0 • Ingress ready');
+    }else{
     const raw = JSON.parse(read('/config/targets.json','utf8'));
     const {ingress,agent,mcp} = build(raw,'/config',undefined,'/data/haig-devices');
     ingress.listen(8099,'0.0.0.0');
     agent?.listen(8443,'0.0.0.0');
     mcp?.listen(8444,'0.0.0.0');
     console.log('HA AI Gateway ready. Agent mTLS: '+Boolean(agent)+'. MCP mTLS: '+Boolean(mcp));
-  } catch { console.error('Check /config/targets.json and TLS files.'); process.exitCode=1; }
+    }
+  } catch { console.error('Check app hostname, storage, targets.json and TLS files.'); process.exitCode=1; }
 }

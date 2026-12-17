@@ -74,12 +74,13 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     }
     return s;
   }
-  function open(id,slot,minutes){
+  function open(id,slot,minutes,user=items.get(id)?.ssh?.user){
+    requireAccess(typeof user==='string' && /^[a-z_][a-z0-9_-]{0,39}$/.test(user));
     const t=items.get(id);
     requireAccess(t?.ssh && visible.has(id) && !active(id) && publicKey(slot));
     requireAccess(status().master,'MASTER_OFF');
     requireAccess([15,60,0].includes(minutes),'INVALID_DURATION',400);
-    const s={token:randomUUID(),start:now(),slot,revision:t.revision,controller:new AbortController(),
+    const s={token:randomUUID(),start:now(),user,slot,revision:t.revision,controller:new AbortController(),
       until:minutes?now()+minutes*60000:null};
     if(minutes)s.timer=setTimeout(()=>stop(id,'expired'),minutes*60000).unref();
     live.set(id,s);
@@ -87,7 +88,7 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
   }
   function info(id){
     const s=active(id);
-    return s?{session:s.token,expires:s.until?new Date(s.until).toISOString():null}:undefined;
+    return s?{session:s.token,ssh_user:s.user,expires:s.until?new Date(s.until).toISOString():null}:undefined;
   }
   async function execute(body){
     const {id,kind,name,text}=body;
@@ -96,7 +97,8 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     requireAccess(Object.keys(body).length===4 && typeof text==='string' && text.trim() &&
       Buffer.byteLength(text)<=4096 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text.replace(/[\n\t]/g,'')),'INVALID',400);
     requireAccess(!busy.has(id),'BUSY',429);
-    const request=randomUUID(),t=items.get(id);
+    const request=randomUUID(),base=items.get(id);
+    const t={...base,ssh:{...base.ssh,user:s.user}};
     const event={id,request,command:text,user:t.ssh.user};
     record({...event,state:'started'});
     busy.add(id);

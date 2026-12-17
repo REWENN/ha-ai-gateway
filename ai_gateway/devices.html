@@ -39,6 +39,9 @@
 <section id="devices">
 <div class="bar"><h2>Устройства</h2><button class="primary" id="addDevice" hidden>＋ Добавить устройство</button></div>
 <p class="muted note" id="policyInfo">Загрузка устройств…</p>
+<div id="onboard" class="row" hidden><h3>Первое устройство</h3>
+<p>Для первой проверки добавьте объект Home Assistant, например датчик температуры. Скопируйте его ID из HA, сохраните и нажмите «Проверить связь».</p>
+<p class="muted note">По умолчанию разрешено только чтение. В настройках MCP выберите HA AI Gateway. Для первого теста оставьте «Только чтение» включённым.</p></div>
 <div id="devicesList"></div>
 <details id="audit"><summary>Журнал SSH</summary>
 <p class="muted">Последние 200 событий. Сохраняются команды и результат выполнения без вывода сервера.</p>
@@ -50,10 +53,12 @@
 <fieldset id="shellArea" hidden disabled>
 <legend>Сеанс SSH</legend>
 <strong id="shellTarget"></strong>
+<label>Логин для полного доступа<input name="shellUser" required maxlength="40" pattern="[a-z_][a-z0-9_\-]{0,39}" autocomplete="off"></label>
+<small>Только для SSH-сеанса. Остальные подключения сохраняют свой логин. Права sudo зависят от настроек сервера.</small>
 <p class="danger">Все MCP-клиенты привязанной учётной записи смогут выполнять любые команды с правами этого пользователя, включая удаление данных. Выбранные операции не ограничивают SSH. Команды видны в журнале. Не вводите секреты.</p>
 <label>Когда отключить<select name="minutes"><option value="15">Через 15 минут</option><option value="60">Через час</option><option value="0">Вручную</option></select></label>
 <div id="sessionKeys"><label>Открытый ключ для отдельного входа SSH<textarea class="keys" id="shellPublic" rows="3" readonly></textarea></label>
-<small>Добавьте этот ключ в authorized_keys выбранного пользователя, сохранив ограничения других ключей. Подключение использует sh -s.</small></div>
+<small>Добавьте этот ключ в authorized_keys пользователя полного доступа, сохранив ограничения других ключей. Подключение использует sh -s.</small></div>
 <label id="agreeLabel"><input type="checkbox" name="agree" required> Ключ установлен. Разрешаю любые команды на этом сервере без подтверждения.</label>
 </fieldset>
 <fieldset id="baseFields" style="border:0;padding:0;gap:14px">
@@ -138,7 +143,7 @@ function renderFields(){
   $('removeDevice').hidden=session||!editing?.managed;
   $('sessionKeys').hidden=$('agreeLabel').hidden=el('agree').disabled=!ready;
   $('shellPublic').value=editing?.shellKey||'';
-  $('shellTarget').textContent=editing?editing.user+'@'+editing.host+' · '+editing.id:'';
+  $('shellTarget').textContent=editing?el('shellUser').value+'@'+editing.host+' · '+editing.id:'';
   $('saveDevice').textContent=session?(ready?'Открыть полный доступ':'Создать отдельный ключ'):'Сохранить';
   $('saveDevice').classList.toggle('stop',session&&ready);
   if(session){
@@ -146,6 +151,7 @@ function renderFields(){
     return;
   }
   $('modeHint').textContent=home?'Полный доступ к HA даёт администрирование всей системы, в том числе устройств с другими ограничениями. Требуется также разрешение в интеграции. Для отдельных действий с подтверждением добавьте объект HA.':
+    !editing&&ssh?'Сначала сохраните сервер. Полный доступ с отдельным логином настраивается после сохранения.':
     editing?.access?'Сохранение завершит активный сеанс SSH. Выберите права, которые останутся после отключения.':
     ro?'Для изменения прав сохраните подключение и откройте его настройки. Доступны только поддерживаемые действия.':
     el('mode').value==='full'?'Только выбранные операции. Если общий переключатель выключен, изменения идут через заявки.':
@@ -169,6 +175,7 @@ function open(d,isHome=false){
   for(const k of ['commands','files'])el(k).value=(d?.[k]||[]).join(', ');
   el('on').checked=!!d?.commands?.includes('turn_on');el('off').checked=!!d?.commands?.includes('turn_off');
   el('published').checked=d?.published??true;
+  el('shellUser').value=d?.shellUser||d?.user||'';
   $('diagnostics').replaceChildren();$('legacyOps').replaceChildren();
   for(const a of d?.available||['service','disk','memory','uptime','inodes','failed','cpu'])
     choice('diagnostics','action',a,labels[a]||a,(d?.actions||['uptime','disk']).includes(a));
@@ -192,7 +199,9 @@ form.onsubmit=e=>{
   const v=k=>el(k).value.trim(),mode=v('mode'),type=v('type');
   if(mode==='shell'){
     if(!editing.shellKey)return prepare();
-    return save({op:'unlock',id:editing.id,user:editing.user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
+    const user=v('shellUser');
+    if(user!==editing.shellUser&&!confirm('Использовать отдельный ключ для '+user+'@'+editing.host+'? Проверьте, кому доступен этот ключ на сервере.'))return;
+    return save({op:'unlock',id:editing.id,user,confirmUser:user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
   }
   if(mode==='full'&&editing?.mode!=='full'&&!confirm(home?'Открыть администрирование всего HA при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
   if(home)return save({op:'home',mode});
@@ -214,7 +223,7 @@ form.onsubmit=e=>{
 async function prepare(){
   $('saveDevice').disabled=true;
   try{
-    db=await request({op:'prepare',id:editing.id,rev:db.rev});
+    db=await request({op:'prepare',id:editing.id,user:el('shellUser').value.trim(),rev:db.rev});
     editing=db.rows.find(r=>r.id===editing.id);
     renderFields();paint();
   }catch(e){$('deviceError').textContent=e.message}
@@ -237,6 +246,7 @@ let refresh;
 function paint(saved){
   clearTimeout(refresh);
   journal(db.history||[]);
+  $('onboard').hidden=db.rows.length!==0;
   if(db.rows.some(d=>d.access))refresh=setTimeout(async()=>{
     if(dialog.open)return;
     try{db=await request();paint()}catch{$('policyInfo').textContent='Обновите страницу для проверки прав.'}
@@ -252,7 +262,7 @@ function paint(saved){
     const edit=make(buttons,'button','Настроить','small');edit.onclick=()=>open(d,isHome);
     if(isHome)return;
     if(d.access){
-      make(title,'small',(d.access.expires?'До '+new Date(d.access.expires).toLocaleTimeString():'До отключения')+' · затем «'+modes[d.mode]+'»');
+      make(title,'small',d.access.ssh_user+' · '+(d.access.expires?'До '+new Date(d.access.expires).toLocaleTimeString():'До отключения')+' · затем «'+modes[d.mode]+'»');
       const stop=make(buttons,'button','Отключить полный доступ','small stop');
       stop.onclick=async()=>{
         stop.disabled=true;
@@ -291,6 +301,7 @@ form.onchange=e=>{
   renderFields();
 };
 el('entity').oninput=renderFields;
+el('shellUser').oninput=()=>{el('agree').checked=false;renderFields()};
 request().then(j=>{db=j;paint()}).catch(()=>{$('policyInfo').textContent='Управление устройствами доступно только назначенному владельцу HA.';$('fallback').hidden=false});
 })();
 </script>

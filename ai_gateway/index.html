@@ -19,7 +19,7 @@ p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-he
 <section><h2>Заявки <button id="refresh">Обновить</button></h2><div id="queue" aria-live="polite"></div></section>
 <!-- DEVICES -->
 <section id="fallback" hidden><h2>Узлы</h2><div id="targets">Подключение…</div></section>
-<section><h2>Результаты этой сессии</h2><div id="log" aria-live="polite"><small>Выберите проверку. Результаты будут доступны до перезагрузки страницы.</small></div></section></main>
+<section><h2>Результаты этой сессии</h2><div id="log" aria-live="polite"><small>Выберите проверку. Результаты будут доступны до перезагрузки страницы.</small></div></section><!-- SETUP --></main>
 <script>
 const labels={https:'HTTPS',pilot:'Отчёт пилота',disk:'Диск',memory:'Память',uptime:'Время работы',failed:'Сбои служб',cpu:'Нагрузка CPU',inodes:'Иноды',service:'Статус службы'};
 const errors={SSH_FORMAT:'Ответ не соответствует формату проверки',SSH_HOST_KEY:'Ключ SSH узла не совпадает или неизвестен',SSH_AUTH:'Не удалось подтвердить доступ по SSH',SSH_CONNECT:'Не удалось подключиться по SSH',SSH_DNS:'Не удалось найти адрес узла',SSH_TIMEOUT:'Истекло время ожидания SSH',SSH_BINARY_MISSING:'Клиент SSH не найден',SSH_REMOTE:'Удалённая команда завершилась с ошибкой',SSH_ERROR:'Ошибка SSH',SSH_OUTPUT_LIMIT:'Превышен лимит вывода SSH',SSH_CONFIG:'Ошибка настройки SSH',SERVICE_INACTIVE:'Служба не активна',FAILED_UNITS:'Есть сбойные службы',DISK_LOW:'Мало свободного места на диске',INODES_LOW:'Мало свободных инодов',MEMORY_LOW:'Мало свободной памяти'};

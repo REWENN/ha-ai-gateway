@@ -186,6 +186,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       if(row.type!=='ssh')continue;
       row.shellKey=shell.publicKey(getSlot(items.get(row.id)));
       row.access=shell.info(row.id);
+      row.shellUser=row.access?.ssh_user??db.shellKeys?.find(k=>k.id===row.id)?.user??row.user;
     }
     return {rows,home:db.home,rev:db.rev,bridge:bridgeStatus(),history:shell.history};
   }
@@ -201,10 +202,20 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
         requireValue(!getSlot(target));
         create=randomUUID();
         data.shellKeys=(data.shellKeys||[]).filter(r=>r.id!==id);
-        data.shellKeys.push({id,slot:create,binding:binding(target)});
+        const user=input.user??target.ssh.user;
+        requireValue(typeof user==='string' && /^[a-z_][a-z0-9_-]{0,39}$/.test(user));
+        data.shellKeys.push({id,slot:create,user,binding:binding(target)});
       }else if(op==='unlock'){
-        requireValue(input.confirm===true && getSlot(target) && input.user===target.ssh.user);
-        shell.open(id,getSlot(target),input.minutes);
+        const profile=data.shellKeys?.find(k=>k.id===id);
+        requireValue(input.confirm===true && getSlot(target) && (input.user===(profile.user??target.ssh.user)
+          || input.confirmUser===input.user && typeof input.user==='string'));
+        shell.open(id,getSlot(target),input.minutes,input.user);
+        if(input.user!==profile.user){
+          profile.user=input.user;
+          data.rev=randomUUID();
+          try{save(path,JSON.stringify(data))}catch{shell.stop(id);requireValue(false,'SAVE_FAILED')}
+          db=data;
+        }
       }else shell.stop(id);
       if(op!=='prepare'){
         db.rev=randomUUID();

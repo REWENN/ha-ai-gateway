@@ -22,12 +22,15 @@
       "user": {
         "title": "HA AI Gateway",
         "data": {
-          "user_id": "HA user ID for MCP diagnostics"
-        }
+          "user_id": "MCP user",
+          "code": "Pairing code"
+        },
+        "description": "Open the HA AI Gateway app to get a code. Select the account used by MCP. Leave the code blank only for an existing 0.7 certificate setup."
       }
     },
     "error": {
-      "invalid_user": "Enter an active HA user ID"
+      "invalid_user": "Enter an active HA user ID",
+      "pair_failed": "Get a fresh code from the running app and check its availability on the HA network."
     },
     "abort": {
       "already_configured": "Already configured"

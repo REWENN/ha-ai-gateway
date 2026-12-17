@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Подключение HA AI Gateway</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101920;color:#edf4f9;font:16px/1.5 system-ui,sans-serif}
+main{max-width:680px;margin:6vh auto;padding:24px}h1{font-size:clamp(25px,4vw,36px);line-height:1.2}
+small,a{color:#86e7cf}li{margin:12px 0}section{border:1px solid #334753;border-radius:16px;padding:20px;background:#17252e}
+button,textarea{font:inherit;border:0;border-radius:9px;padding:12px 16px}
+textarea{width:100%;margin:12px 0;font:14px monospace;background:#0d1921;color:#f2fbff;overflow-wrap:anywhere;resize:vertical}
+button{color:#092820;font-weight:650;background:#85efcf;cursor:pointer}button:disabled{opacity:.6}
+#notice{color:#ffce96}
+</style>
+<main data-replace="0"><small>HA AI Gateway · 0.8.0</small>
+<h1>Подключите Home Assistant</h1>
+<p>Код действует пять минут. После подключения вы будете управлять устройствами и подтверждать заявки из этой панели.</p>
+<ol><li>В Home Assistant откройте «Настройки → Устройства и службы → Добавить интеграцию».</li>
+<li>Выберите HA AI Gateway. Если его нет в списке, установите компонент и перезапустите Home Assistant.</li>
+<li>Получите код ниже, вставьте его в настройках интеграции и выберите пользователя MCP.</li></ol>
+<section><p id="notice" hidden>После нового сопряжения предыдущий клиент отключится. Закройте активные сеансы и завершите заявки. Список устройств и их права сохранятся.</p>
+<button id="issue">Получить код</button>
+<div id="box" hidden><label>Одноразовый код<textarea id="code" rows="4" readonly></textarea></label>
+<button id="copy">Скопировать</button> <small>Не отправляйте код в чат.</small></div>
+<p role="status" id="status"></p></section>
+<p><a href="./">Открыть панель устройств</a></p></main>
+<script>
+const $=id=>document.getElementById(id);
+const replace=document.querySelector('main').dataset.replace==='1';
+$('notice').hidden=!replace;
+let poll,expiry;
+$('issue').onclick=async()=>{
+  $('issue').disabled=true;$('box').hidden=true;clearInterval(poll);clearTimeout(expiry);
+  try{
+    const r=await fetch('./v1/enroll',{method:'POST',headers:{'X-Gateway-Request':'1','X-Replace':replace?'1':'0'}});
+    if(!r.ok)throw Error();
+    $('code').value=(await r.json()).code;$('box').hidden=false;
+    $('issue').textContent='Заменить код';
+    $('status').textContent='Действует до '+new Date(Date.now()+300000).toLocaleTimeString();
+    if(!replace)poll=setInterval(async()=>{try{if((await (await fetch('./v1/paired')).text())==='yes')location.replace('./')}catch{}},3000);
+    expiry=setTimeout(()=>{clearInterval(poll);$('code').value='';$('box').hidden=true;$('status').textContent='Срок действия истёк.'},300000);
+  }catch{$('status').textContent='Не удалось создать код. Обновите страницу и проверьте журнал приложения.'}
+  finally{$('issue').disabled=false}
+};
+$('copy').onclick=async()=>{
+  $('code').select();
+  try{await navigator.clipboard.writeText($('code').value);$('status').textContent='Код скопирован.'}
+  catch{$('status').textContent='Скопируйте выделенный код вручную.'}
+};
+</script></html>

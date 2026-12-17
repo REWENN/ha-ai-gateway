@@ -1,3 +1,4 @@
+import {pairing} from '../ai_gateway/setup.mjs';
 import {sessions} from '../ai_gateway/session.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -220,4 +221,28 @@ test('only authenticated direct MCP reaches the SSH route',async()=>{
     assert.equal(status===200,calls===1);
   }
   assert.equal(calls,1);
+});
+
+test('one-use codes expire after five minutes and cannot target arbitrary hosts',{skip:!process.env.HA_GATEWAY_TEST_DIR},t=>{
+  const {root}=fixture(t),file=join(root,'pair.json');
+  const cert=readFileSync(join(process.env.HA_GATEWAY_TEST_DIR,'server.crt'),'utf8');
+  let now=0;
+  assert.throws(()=>pairing(file,'example.org'));
+  const api=pairing(file,'abcdef12-ai-gateway',()=>({cert,key:'test'}),()=>now);
+  assert.throws(()=>api.issue('bad'));
+  const token=api.issue(owner).code.split('.')[2];
+  now=300000;
+  assert.throws(()=>api.consume({token,client:cert,full:key}),/Denied/);
+  assert.equal(existsSync(file),false);
+});
+test('session login is isolated from diagnostic account',async t=>{
+  const {items,root,reg}=fixture(t),slot='1'.repeat(36),id='server1';
+  const shell=sessions(root,items,reg.visible,()=>({master:true}),()=>{},async target=>({state:'ok',stdout:target.ssh.user}));
+  shell.prepare(slot);
+  assert.throws(()=>shell.open(id,slot,15,'admin@other'));
+  shell.open(id,slot,15,'maint');
+  assert.equal((await shell.execute({id,name:shell.info(id).session,text:'whoami',kind:'shell'})).stdout,'maint');
+  assert.equal(items.get(id).ssh.user,'observer');
+  assert.equal(shell.history[0].user,'maint');
+  shell.stop(id);
 });
