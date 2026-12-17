@@ -18,7 +18,9 @@ p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-he
 <section><h2>Узлы</h2><div id="targets">Подключение…</div></section>
 <section><h2>Результаты этой сессии</h2><div id="log" aria-live="polite"><small>Выберите проверку. Результаты будут доступны до перезагрузки страницы.</small></div></section></main>
 <script>
-const labels={https:'HTTPS',pilot:'Отчёт пилота',disk:'Диск',memory:'Память',uptime:'Время работы',failed:'Сбои служб'};
+const labels={https:'HTTPS',pilot:'Отчёт пилота',disk:'Диск',memory:'Память',uptime:'Время работы',failed:'Сбои служб',cpu:'Нагрузка CPU',inodes:'Иноды',service:'Статус службы'};
+const errors={SSH_FORMAT:'Ответ не соответствует формату проверки',SSH_HOST_KEY:'Ключ SSH узла не совпадает или неизвестен',SSH_AUTH:'Не удалось подтвердить доступ по SSH',SSH_CONNECT:'Не удалось подключиться по SSH',SSH_DNS:'Не удалось найти адрес узла',SSH_TIMEOUT:'Истекло время ожидания SSH',SSH_BINARY_MISSING:'Клиент SSH не найден',SSH_REMOTE:'Удалённая команда завершилась с ошибкой',SSH_ERROR:'Ошибка SSH',SSH_OUTPUT_LIMIT:'Превышен лимит вывода SSH',SSH_CONFIG:'Ошибка настройки SSH',SERVICE_INACTIVE:'Служба не активна',FAILED_UNITS:'Есть сбойные службы',DISK_LOW:'Мало свободного места на диске',INODES_LOW:'Мало свободных инодов',MEMORY_LOW:'Мало свободной памяти'};
+function explain(code){return Object.prototype.hasOwnProperty.call(errors,code)?errors[code]+' ('+code+')':String(code)}
 const states={ok:'Выполнено',warning:'Требует внимания',busy:'Узел занят',denied:'Запрещено',error:'Ошибка'};
 const targets=document.querySelector('#targets'), log=document.querySelector('#log');
 function make(parent,tag,value,cls=''){const el=document.createElement(tag);el.className=cls;el.textContent=value;parent.append(el);return el}
@@ -32,7 +34,7 @@ async function check(id,op,button){
   try{
     const r=await (await fetch('./v1/check/'+id+'/'+op,{method:'POST',headers:{'X-Gateway-Request':'1'}})).json();
     if(!r.state)throw Error();
-    badge.className=r.state;badge.textContent=states[r.state];
+    badge.className=r.state;badge.textContent=states[r.state]||'Неизвестный статус';
     const d=r.data||{};
     if(d.sites)for(const s of d.sites){
       make(box,'p',s.host+' · '+(s.http?'HTTP '+s.http+' · TLS ещё '+(s.days??'—')+' дн.':'Нет ответа')+' · '+s.ms+' мс');
@@ -40,9 +42,9 @@ async function check(id,op,button){
       if(p)make(box,'small','Поиск адреса '+(p.lookup??'—')+' мс · TCP '+(p.tcp??'—')+' мс · TLS '+(p.tls??'—')+' мс · Ответ '+(p.headers??'—')+' мс');
     }
     if(d.checkedAt)make(box,'p','SSH '+(d.ssh?'✓':'×')+' · Caddy '+d.caddy+' · APT по кэшу '+(d.updatesCached??'—')+' · возраст списка '+(d.aptAgeHours??'—')+' ч');
-    if(d.output!==undefined)make(box,'pre',d.output||'Нет записей');
-    if(d.issues?.length)make(box,'p',d.issues.join(' · '),'warning');
-    make(box,'small',new Date(r.at).toLocaleTimeString()+' · '+r.ms+' мс · '+r.request.slice(0,8));
+    if(d.output!==undefined)make(box,'pre',(d.output||'Нет записей')+(d.truncated?'\n… Вывод сокращён':''));
+    if(d.issues?.length)make(box,'p',d.issues.map(explain).join(' · '),'warning');
+    make(box,'small',new Date(r.at).toLocaleTimeString()+' · '+r.ms+' мс · '+String(r.request||'').slice(0,8));
   }catch{badge.textContent='Ошибка связи';badge.className='error'}
   finally{button.disabled=false}
 }
@@ -50,7 +52,7 @@ fetch('./v1/targets').then(r=>r.json()).then(list=>{
   targets.textContent=list.length?'':'Добавьте узлы в targets.json';
   for(const t of list){
     const row=make(targets,'article','');make(row,'strong',t.id);
-    for(const a of t.actions){const b=make(row,'button',labels[a]);b.onclick=()=>check(t.id,a,b)}
+    for(const a of t.actions){const b=make(row,'button',labels[a]||a);b.onclick=()=>check(t.id,a,b)}
   }
 }).catch(()=>{targets.textContent='Не удалось получить список узлов'});
 </script></html>

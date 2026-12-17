@@ -3,7 +3,7 @@ import { readFileSync as read } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 export function call(host,dir,id,action,port=8443) {
   if (!/^[a-z0-9][a-z0-9.-]{0,252}$/.test(host) ||
-      (id!==undefined && (!/^[a-z][a-z0-9_-]{0,39}$/.test(id) || !/^[a-z]{1,16}$/.test(action ?? ''))) ||
+      (id!==undefined && (!/^[a-z][a-z0-9_-]{0,39}$/.test(id) || !/^[a-z][a-z0-9_]{0,30}$/.test(action ?? ''))) ||
       (id===undefined && action!==undefined)) throw Error('arguments');
   return new Promise((resolve,reject)=>{
     const req = https.request({hostname:host,port,agent:false,method:id?'POST':'GET',

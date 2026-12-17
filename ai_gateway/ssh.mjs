@@ -1,0 +1,117 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
+
+const exec = promisify(execFile);
+const commands = Object.freeze({
+  disk: 'LC_ALL=C df -Pk /',
+  inodes: 'LC_ALL=C df -Pi /',
+  memory: 'LC_ALL=C free -m',
+  uptime: 'LC_ALL=C uptime',
+  cpu: 'cat /proc/loadavg',
+  failed: 'LC_ALL=C systemctl --failed --no-legend --no-pager --plain',
+  service: 'LC_ALL=C systemctl show'
+});
+const validUnit = s => typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,110}\.service$/.test(s);
+export function validProbes(probes={}) {
+  if (!probes || typeof probes!=='object' || Array.isArray(probes)) return false;
+  const entries=Object.entries(probes);
+  return entries.length<=12 && entries.every(([name,args])=>
+    /^[a-z][a-z0-9_]{0,30}$/.test(name) && !Object.hasOwn(commands,name) &&
+    !['https','pilot','constructor'].includes(name) &&
+    Array.isArray(args) && args.length>=1 && args.length<=16 &&
+    args.every(a=>typeof a==='string' && /^[a-zA-Z0-9_./:=,+@%-]{1,128}$/.test(a)) &&
+    /^[a-zA-Z0-9_/]/.test(args[0]));
+}
+export function validActions(s) {
+  return validProbes(s.probes) && Array.isArray(s.actions) && (s.actions.length>0 || Object.keys(s.probes||{}).length>0) &&
+    s.actions.every(a => typeof a === 'string' && Object.hasOwn(commands,a)) &&
+    (s.actions.includes('service') ? validUnit(s.unit) : s.unit === undefined);
+}
+export function sshArgs(t,action,dir='/config') {
+  const s = t.ssh;
+  if (!s || !validActions(s) || (!s.actions.includes(action) && !Object.hasOwn(s.probes||{},action))) throw Error('DENIED');
+  const cmd = Object.hasOwn(s.probes||{},action) ? 'LC_ALL=C '+s.probes[action].join(' ')
+    : action === 'service'
+    ? commands.service+' '+s.unit+' --property=ActiveState,SubState,LoadState --no-pager'
+    : commands[action];
+  const known = dir.replaceAll('\\','/')+'/known_hosts';
+  return ['-F','none','-T','-n','-o','BatchMode=yes','-o','IdentitiesOnly=yes',
+    '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile="'+known+'"',
+    '-o','GlobalKnownHostsFile=none','-o','UpdateHostKeys=no','-o','ClearAllForwardings=yes',
+    '-o','IdentityAgent=none','-o','ForwardAgent=no','-o','ConnectTimeout=6',
+    '-o','PreferredAuthentications=publickey','-i',dir+'/'+t.id+'.key',
+    '-p',String(s.port),s.user+'@'+s.host,cmd];
+}
+export function sshFailure(e) {
+  if (e.code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'SSH_OUTPUT_LIMIT';
+  if (e.killed || e.code==='ETIMEDOUT') return 'SSH_TIMEOUT';
+  if (e.code==='ENOENT') return 'SSH_BINARY_MISSING';
+  if (e.code==='SSH_FORMAT') return 'SSH_FORMAT';
+  if (e.code==='SSH_CONFIG') return 'SSH_CONFIG';
+  if (typeof e.code!=='number') return 'SSH_ERROR';
+  if (e.code!==255) return 'SSH_REMOTE';
+  const msg=String(e.stderr);
+  if (/host key verification failed|host identification has changed|no matching host key/i.test(msg)) return 'SSH_HOST_KEY';
+  if (/could not resolve hostname/i.test(msg)) return 'SSH_DNS';
+  if (/timed out|timeout/i.test(msg)) return 'SSH_TIMEOUT';
+  if (/bad permissions|load key|identity file .*not accessible|invalid format/i.test(msg)) return 'SSH_CONFIG';
+  if (/permission denied|authentication failed/i.test(msg)) return 'SSH_AUTH';
+  return 'SSH_CONNECT';
+}
+function invalid() { throw Object.assign(Error('Invalid diagnostic output'),{code:'SSH_FORMAT'}); }
+export function analyzeSSH(action,raw) {
+  const text=raw.replace(/[^\x20-\x7e\n\t]/g,'').trim();
+  const metrics={}, issues=[];
+  if (action==='failed') {
+    metrics.failedUnits=text ? text.split('\n').length : 0;
+    if (text) issues.push('FAILED_UNITS');
+  } else if (action==='disk' || action==='inodes') {
+    const row=text.match(/\s(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+\/$/);
+    if (!row) invalid();
+    metrics.usedPercent=Number(row[4]);
+    metrics[action==='disk'?'availableKiB':'freeInodes']=Number(row[3]);
+    if (metrics.usedPercent>=90) issues.push(action==='disk'?'DISK_LOW':'INODES_LOW');
+  } else if (action==='memory') {
+    const row=text.match(/^Mem:\s+(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+(\d+)\s*$/m);
+    if (!row || !Number(row[1])) invalid();
+    metrics.totalMiB=Number(row[1]);
+    metrics.availableMiB=Number(row[2]);
+    if (metrics.availableMiB < metrics.totalMiB/10) issues.push('MEMORY_LOW');
+  } else if (action==='cpu' || action==='uptime') {
+    const loads=action==='cpu' ? text : text.split(/load averages?:/).at(1)?.trim();
+    const row=loads?.match(/^(\d+\.\d+),?\s+(\d+\.\d+),?\s+(\d+\.\d+)(?:\s|$)/);
+    if (!row) invalid();
+    metrics.loadAvg=row.slice(1).map(Number);
+  } else if (action==='service') {
+    for (const field of ['ActiveState','SubState','LoadState']) {
+      const match=text.match(new RegExp('^'+field+'=([a-z-]+)$','m'));
+      if (!match) invalid();
+      metrics[field]=match[1];
+    }
+    if (metrics.ActiveState!=='active' || metrics.LoadState!=='loaded') issues.push('SERVICE_INACTIVE');
+  } else invalid();
+  return {output:text.slice(0,4096),truncated:text.length>4096,metrics,issues};
+}
+
+// Runtime paths come only from the process owner. Clients cannot supply them.
+export async function runSSH(t,action,{dir='/config',timeout=14000}={}) {
+  const args=sshArgs(t,action,dir);
+  try {
+    const key=lstatSync(join(dir,t.id+'.key'));
+    const hosts=lstatSync(join(dir,'known_hosts'));
+    if (!key.isFile() || !hosts.isFile() || !key.size || !hosts.size ||
+        (process.platform!=='win32' && (key.mode & 0o077))) throw Error();
+  } catch { throw Object.assign(Error('SSH configuration unavailable'),{code:'SSH_CONFIG'}); }
+  const win=process.platform==='win32';
+  const bin=win ? join(process.env.SystemRoot,'System32','OpenSSH','ssh.exe') : '/usr/bin/ssh';
+  const env=win ? {ProgramData:process.env.ProgramData,SystemRoot:process.env.SystemRoot,USERPROFILE:process.env.USERPROFILE} :
+    {PATH:'/usr/bin:/bin',LC_ALL:'C'};
+  const {stdout}=await exec(bin,args,{timeout,killSignal:'SIGKILL',maxBuffer:16384,env,windowsHide:true});
+  if (Object.hasOwn(t.ssh.probes||{},action)) {
+    const output=stdout.replace(/[^\x20-\x7e\n\t]/g,'').trim();
+    return {output:output.slice(0,4096),truncated:output.length>4096,issues:[]};
+  }
+  return analyzeSSH(action,stdout);
+}

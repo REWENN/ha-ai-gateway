@@ -1,17 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { validActions, runSSH, sshFailure } from './ssh.mjs';
+export { sshArgs } from './ssh.mjs';
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:https';
 import { pathToFileURL } from 'node:url';
 
-const exec = promisify(execFile);
-const allowed = {
-  disk: 'LC_ALL=C df -Pk /',
-  memory: 'LC_ALL=C free -m',
-  uptime: 'LC_ALL=C uptime',
-  failed: 'LC_ALL=C systemctl --failed --no-legend --no-pager --plain'
-};
 const validName = x => typeof x === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(x);
 function validHost(host) {
   return typeof host === 'string' && host.length <= 253 &&
@@ -39,12 +32,11 @@ export function parseConfig(raw) {
       actions.push('pilot');
     }
     if (t.ssh !== undefined) {
-      check(t.ssh && Object.keys(t.ssh).every(k=>['host','port','user','actions'].includes(k)));
+      check(t.ssh && Object.keys(t.ssh).every(k=>['host','port','user','actions','unit','probes'].includes(k)));
       check(validHost(t.ssh?.host) && validName(t.ssh.user) &&
         Number.isInteger(t.ssh.port) && t.ssh.port > 0 && t.ssh.port <= 65535);
-      check(Array.isArray(t.ssh.actions) && t.ssh.actions.length > 0 &&
-        t.ssh.actions.every(a => typeof a === 'string' && Object.hasOwn(allowed,a)));
-      actions.push(...new Set(t.ssh.actions));
+      check(validActions(t.ssh));
+      actions.push(...new Set(t.ssh.actions),...Object.keys(t.ssh.probes||{}));
     }
     check(actions.length > 0);
     items.set(t.id, { ...t, actions });
@@ -53,15 +45,6 @@ export function parseConfig(raw) {
 }
 export function catalog(items) {
   return Array.from(items.values(), ({id,actions}) => ({id,actions}));
-}
-export function sshArgs(t, action) {
-  check(t.ssh?.actions.includes(action) && Object.hasOwn(allowed,action), 'DENIED');
-  return ['-F','/dev/null','-T','-n','-o','BatchMode=yes','-o','IdentitiesOnly=yes',
-    '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=/config/known_hosts',
-    '-o','GlobalKnownHostsFile=/dev/null','-o','UpdateHostKeys=no','-o','ClearAllForwardings=yes',
-    '-o','ForwardAgent=no','-o','ConnectTimeout=6','-o','PreferredAuthentications=publickey',
-    '-i','/config/'+t.id+'.key','-p',String(t.ssh.port),
-    t.ssh.user+'@'+t.ssh.host,allowed[action]];
 }
 export function analyzePilot(data, now = Date.now()) {
   const age = now - Date.parse(data?.checked_utc);
@@ -111,7 +94,7 @@ export function probe(host) {
     const elapsed = () => performance.now()-start;
     const req = request({hostname:host, path:'/', method:'HEAD', agent:false,
       signal:AbortSignal.timeout(8000), rejectUnauthorized:true,
-      headers:{'User-Agent':'HA-AI-Gateway/0.1'}}, res => {
+      headers:{'User-Agent':'HA-AI-Gateway/0.2'}}, res => {
         times.headers = elapsed();
         const cert = res.socket.getPeerCertificate();
         const expiry = Date.parse(cert.valid_to);
@@ -136,16 +119,13 @@ export function probe(host) {
     req.end();
   });
 }
-async function run(t,action) {
+export async function run(t,action,dir='/config') {
   if (action === 'pilot') return pilot(t.pilot);
   if (action === 'https') {
     const sites = await Promise.all(t.https.map(probe));
     return {sites,issues:sites.flatMap(s=>s.issues.map(i=>s.host+' '+i))};
   }
-  const {stdout} = await exec('/usr/bin/ssh',sshArgs(t,action),
-    {timeout:14000,killSignal:'SIGKILL',maxBuffer:16384,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
-  const output = stdout.replace(/[^\x20-\x7e\n\t]/g,'').trim().slice(0,4096);
-  return {output,issues:action === 'failed' && output ? ['FAILED_UNITS'] : []};
+  return runSSH(t,action,{dir});
 }
 export function gateway(items, audit, perform = run) {
   const running = new Set();
@@ -164,9 +144,9 @@ export function gateway(items, audit, perform = run) {
         log.state = data.issues.length ? 'warning' : 'ok';
       } catch(e) {
         log.state = 'error';
-        const code = ['STALE_REPORT','PILOT_UNAVAILABLE','INVALID_REPORT'].includes(e.message)
-          ? e.message : e.killed || e.name === 'TimeoutError' ? 'TIMEOUT'
-          : e.code === 'ENOENT' ? 'SSH_BINARY_MISSING' : action === 'pilot' ? 'PILOT_ERROR' : 'SSH_ERROR';
+        const code = t.ssh && action!=='https' && action!=='pilot' ? sshFailure(e)
+          : ['STALE_REPORT','PILOT_UNAVAILABLE','INVALID_REPORT'].includes(e.message)
+          ? e.message : e.name === 'TimeoutError' ? 'TIMEOUT' : action === 'pilot' ? 'PILOT_ERROR' : 'HTTPS_ERROR';
         data = {issues:[code]};
       } finally { running.delete(id); }
     }

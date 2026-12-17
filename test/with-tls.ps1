@@ -1,3 +1,4 @@
+param([switch]$WithSsh)
 # PowerShell 7. Disposable, self-signed fixtures, never added to a trust store.
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('gateway-test-' + [guid]::NewGuid().ToString('N'))
@@ -22,7 +23,9 @@ try {
     $rsa.Dispose()
   }
   $env:HA_GATEWAY_TEST_DIR=$dir
-  node --test "$PSScriptRoot/gateway.test.mjs"
+  $suites = @("$PSScriptRoot/gateway.test.mjs", "$PSScriptRoot/ssh.test.mjs")
+  if ($WithSsh) { $suites += "$PSScriptRoot/ssh.integration.mjs" }
+  node --test @suites
   if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
 } finally {
   Remove-Item Env:HA_GATEWAY_TEST_DIR -ErrorAction SilentlyContinue

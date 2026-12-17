@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { readFileSync as read } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { parseConfig, catalog, gateway } from './gateway.mjs';
+import { parseConfig, catalog, gateway, run } from './gateway.mjs';
 
 export function makeHandler(items, execute, source, allowed, page) {
   return async (req,res) => {
@@ -19,7 +19,7 @@ export function makeHandler(items, execute, source, allowed, page) {
       return res.end(page);
     }
     if (req.method==='GET' && req.url==='/v1/targets') return send(200,catalog(items));
-    const match = /^\/v1\/check\/([a-z][a-z0-9_-]{0,39})\/([a-z]{1,16})$/.exec(req.url);
+    const match = /^\/v1\/check\/([a-z][a-z0-9_-]{0,39})\/([a-z][a-z0-9_]{0,30})$/.exec(req.url);
     if (!match) return send(404,{error:'not_found'});
     if (req.method!=='POST' || req.headers['x-gateway-request']!=='1' ||
         req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0)!==0)
@@ -32,7 +32,7 @@ export function makeHandler(items, execute, source, allowed, page) {
 }
 export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record))) {
   const items = parseConfig(raw);
-  const execute = gateway(items,log);
+  const execute = gateway(items,log,(t,a)=>run(t,a,dir));
   const page = read(new URL('./index.html',import.meta.url));
   const ingress = http.createServer({headersTimeout:5000,requestTimeout:10000},
     makeHandler(items,execute,'ingress',r=>r.socket.remoteAddress==='172.30.32.2',page));
