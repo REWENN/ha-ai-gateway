@@ -1,7 +1,7 @@
 import { changes,remote } from './changes.mjs';
 import http from 'node:http';
 import https from 'node:https';
-import { readFileSync as read } from 'node:fs';
+import { existsSync, readFileSync as read } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseConfig, catalog, gateway, run, diagnostics } from './gateway.mjs';
 
@@ -33,8 +33,9 @@ export function makeHandler(items, execute, source, allowed, page, requests) {
     } catch { send(500,{error:'internal'}); }
   };
 }
-export function mcpHandler(items,ids,execute,log) {
-  const visible = new Map(ids.map(id=>[id,{id,actions:diagnostics(items.get(id))}]));
+export function mcpHandler(items,ids,execute,log,requests,changeIds=[]) {
+  const visible = new Map(ids.map(id=>[id,{id,actions:diagnostics(items.get(id)),
+    changes:changeIds.includes(id)?items.get(id).changes:undefined}]));
   async function check(id,action) {
     if (!visible.get(id)?.actions.includes(action)) {
       log({source:'mcp',at:new Date().toISOString(),state:'denied'});
@@ -45,12 +46,14 @@ export function mcpHandler(items,ids,execute,log) {
     const uptime = action==='uptime' ? data?.output?.match(/\bup\s+([0-9a-z: ,]+?),\s+\d+ users?\b/)?.[1] : undefined;
     return {...result,data:{unit,uptime,metrics:data?.metrics,sites:data?.sites,issues:data?.issues}};
   }
-  return makeHandler(visible,check,'mcp',r=>r.socket.authorized);
+  return makeHandler(visible,check,'mcp',r=>r.socket.authorized,null,changeIds.length?requests:null);
 }
 export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record))) {
   const items = parseConfig(raw);
   const execute = gateway(items,log,(t,a)=>run(t,a,dir));
-  const requests=changes(items,raw.approver_id,(t,p)=>remote(t,dir,p),log);
+  const changeIds=raw.mcp_changes ?? [];
+  const fullKey=changeIds.length && existsSync(dir+'/full.key') ? read(dir+'/full.key','utf8').trim() : undefined;
+  const requests=changes(items,raw.approver_id,(t,p)=>remote(t,dir,p),log,Date.now,changeIds,fullKey);
   const page = read(new URL('./index.html',import.meta.url));
   const ingress = http.createServer({headersTimeout:5000,requestTimeout:10000},
     makeHandler(items,execute,'ingress',r=>r.socket.remoteAddress==='172.30.32.2',page,requests));
@@ -62,7 +65,7 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
   const agent = raw.agent_enabled === true ? listenTLS('client-ca.crt',
     makeHandler(items,execute,'agent',r=>r.socket.authorized,null,requests)) : null;
   const mcp = raw.mcp_targets?.length ? listenTLS('mcp-client.crt',
-    mcpHandler(items,raw.mcp_targets,execute,log)) : null;
+    mcpHandler(items,raw.mcp_targets,execute,log,requests,changeIds)) : null;
   return {ingress,agent,mcp};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

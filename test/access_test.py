@@ -1,0 +1,108 @@
+"""Offline authorization tests. Run with probatio 0.13.0 and Python 3.12+."""
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType, SimpleNamespace as NS
+import importlib.util
+import sys
+import unittest
+from unittest.mock import patch
+
+import probatio
+
+
+@dataclass
+class API:
+    hass: object
+    id: str
+    name: str
+
+
+async def get_api(hass, api_id, context):
+    return hass.native
+
+
+llm = NS(API=API, Tool=object, ToolAnnotations=NS, ToolResult=NS, ToolInput=NS,
+         LLM_API_ASSIST="assist", LLM_API_HOME_ASSISTANT="homeassistant",
+         async_get_api=get_api, APIInstance=NS)
+stubs = {
+    "aiohttp": NS(), "homeassistant": ModuleType("homeassistant"),
+    "homeassistant.exceptions": NS(ConfigEntryNotReady=Exception, HomeAssistantError=RuntimeError),
+    "homeassistant.helpers": NS(llm=llm, config_validation=NS(config_entry_only_config_schema=str)),
+    "homeassistant.helpers.aiohttp_client": NS(async_get_clientsession=None),
+}
+path = Path(__file__).resolve().parents[1] / "custom_components/ha_ai_gateway/__init__.py"
+spec = importlib.util.spec_from_file_location("gateway_test", path)
+gw = importlib.util.module_from_spec(spec)
+with patch.dict(sys.modules, stubs):
+    spec.loader.exec_module(gw)
+
+
+class AccessTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.entry = NS(data={"user_id": "alice"}, options={})
+        self.user = NS(is_admin=True, is_active=True)
+        self.ctx = NS(platform="mcp_server", context=NS(user_id="alice"))
+        self.calls = []
+
+        async def invoke(item):
+            self.calls.append(item)
+            return llm.ToolResult(data={"ok": True})
+
+        async def user(_):
+            return self.user
+
+        def tool(name, safe):
+            return NS(name=name, annotations=NS(read_only=safe),
+                      parameters=probatio.Schema({probatio.Required("name"): str}))
+
+        self.hass = NS(auth=NS(async_get_user=user),
+                       native=NS(async_call_tool=invoke, custom_serializer=None,
+                                 tools=[tool("homeassistant__GetLiveContext", True),
+                                        tool("other", True), tool("admin", False)]))
+        self.api = gw.GatewayAPI(self.hass, None, self.entry, "test-key")
+
+    async def test_native_scope(self):
+        safe = gw.SafeHomeAPI(self.hass, "safe", "Safe")
+        instance = await safe.async_get_api_instance(self.ctx)
+        self.assertEqual([t.name for t in instance.tools], ["homeassistant__GetLiveContext"])
+        self.ctx.context.user_id = "bob"
+        self.assertFalse((await self.api.async_get_api_instance(self.ctx)).tools)
+        self.ctx.context.user_id = "alice"
+        self.ctx.platform = "conversation"
+        self.assertFalse((await self.api.async_get_api_instance(self.ctx)).tools)
+
+    async def test_admin_switch_live_and_user_bound(self):
+        call = gw.HomeCallTool(None, self.entry, None)
+        args = NS(tool_args={"tool": "admin", "arguments_json": '{"name":"example"}'})
+
+        async def run():
+            return (await call.async_call(self.hass, args, self.ctx)).data
+
+        self.assertEqual((await run())["error"], "full_access_disabled")
+        self.entry.options["full_access"] = True
+        self.assertTrue((await run())["ok"])
+        self.ctx.context.user_id = "bob"
+        self.assertIn("error", await run())
+        self.ctx.context.user_id = "alice"
+        self.user.is_admin = False
+        self.assertIn("error", await run())
+        self.user.is_admin = True
+        args.tool_args["arguments_json"] = "{}"
+        self.assertIn("error", await run())
+        self.entry.options["full_access"] = False
+        self.assertEqual((await run())["error"], "full_access_disabled")
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_no_direct_execution_by_default(self):
+        tool = gw.ExecuteTool(None, self.entry, "key")
+        args = NS(tool_args={"target": "lab", "kind": "command", "name": "backup"})
+        result = await tool.async_call(self.hass, args, self.ctx)
+        self.assertTrue(result.error)
+        self.assertEqual(gw.RequestTool(None, self.entry, None).request(args.tool_args)[1], "/requests")
+        self.assertFalse(tool.annotations.read_only)
+        with self.assertRaises(ValueError):
+            tool.request({**args.tool_args, "kind": "shell"})
+
+
+if __name__ == "__main__":
+    unittest.main()

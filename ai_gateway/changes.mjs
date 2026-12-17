@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { connectionArgs } from './ssh.mjs';
 
@@ -20,13 +20,19 @@ export function remote(target,dir,payload) {
 }
 
 const knownErrors=['DENIED','STALE','INVALID_TEXT','UNSAFE_FILE','MISSING_FILE','NO_CHANGE','COMMAND_FAILED','VERIFY_FAILED'];
-export function changes(items,owner,invoke,log,now=Date.now) {
+export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey) {
+  if(fullKey!==undefined && !/^[a-f0-9]{64}$/.test(fullKey)) throw Error('INVALID_FULL_KEY');
+  function authorizedFull(header) {
+    if(!fullKey || typeof header!=='string')return false;
+    const expected=Buffer.from('Bearer '+fullKey), actual=Buffer.from(header);
+    return expected.length===actual.length && timingSafeEqual(expected,actual);
+  }
   const jobs=new Map(), busy=new Set();
   const view=({digest,...rest})=>rest;
   function state(j,value,error){
     j.state=value;
     if(error) j.error=error;
-    log({at:new Date(now()).toISOString(),request:j.request,id:j.id,kind:j.kind,name:j.name,state:value,error});
+    log({at:new Date(now()).toISOString(),request:j.request,source:j.source,mode:j.mode,id:j.id,kind:j.kind,name:j.name,state:value,error});
     return view(j);
   }
   function sweep(){
@@ -40,12 +46,13 @@ export function changes(items,owner,invoke,log,now=Date.now) {
       jobs.delete(ended.request);
     }
   }
-  async function submit(body){
+  async function submit(body,source,direct=false){
     if(!body || typeof body!=='object') failure(400,'INVALID');
     const {id,kind,name,text}=body;
     const t=items.get(id);
     const group=kind==='command'?'commands':'files';
-    if(!owner || !['read','replace','rollback','command'].includes(kind) ||
+    if(!owner || (source==='mcp' && !changeIds.includes(id)) ||
+      !['read','replace','rollback','command'].includes(kind) ||
       !t?.changes?.[group].includes(name)) failure(403,'DENIED');
     if(Object.keys(body).some(k=>!['id','kind','name'].includes(k) && !(k==='text' && kind==='replace')) ||
        (kind==='replace' && !validText(text))) failure(400,'INVALID');
@@ -57,39 +64,53 @@ export function changes(items,owner,invoke,log,now=Date.now) {
       if(!validText(p?.detail))failure(502,'INVALID_PREVIEW');
       if(kind==='read'){
         if(!validText(p.text))failure(502,'INVALID_PREVIEW');
-        return {id,name,text:p.text,detail:p.detail};
+        const request=randomUUID();
+        log({request,at:new Date(now()).toISOString(),source,id,kind,name,state:'ok'});
+        return {request,id,name,text:p.text,detail:p.detail};
       }
       if(!/^[a-f0-9]{64}$/.test(p.digest) || (kind!=='command' &&
         (!validText(p.old)||!validText(p.text)||(kind==='replace'&&text!==p.text))))failure(502,'INVALID_PREVIEW');
-      const j={request:randomUUID(),id,kind,name,detail:p.detail,old:p.old,text:p.text,
+      const j={request:randomUUID(),id,kind,name,source,mode:direct?'full':'approval',detail:p.detail,old:p.old,text:p.text,
         digest:p.digest,expires:new Date(now()+600000).toISOString()};
       jobs.set(j.request,j);
+      if(direct)return await execute(j);
       return state(j,'pending');
     }finally{busy.delete(id)}
   }
-  async function route(method,path,channel,user,body){
+  async function route(method,path,channel,user,body,authorization){
     sweep();
     const admin=Boolean(owner) && channel==='ingress' && user===owner;
     if(path==='/v1/requests' && method==='GET'){
       if(!admin)failure(403,'OWNER_ONLY');
       return [...jobs.values()].reverse().map(view);
     }
+    if(channel==='mcp' && method==='POST' &&
+       ['/v1/requests','/v1/requests/read','/v1/requests/execute'].includes(path)){
+      const direct=path.endsWith('/execute');
+      if(direct && !authorizedFull(authorization))failure(403,'FULL_DISABLED');
+      if((body?.kind==='read')!==path.endsWith('/read'))failure(400,'INVALID');
+      return submit(body,channel,direct);
+    }
     if(path==='/v1/requests' && method==='POST'){
       if(channel!=='agent')failure(403,'AGENT_ONLY');
-      return submit(body);
+      return submit(body,channel);
     }
     const match=/^\/v1\/requests\/([a-f0-9-]{36})(?:\/(approve|reject))?$/.exec(path);
     if(!match)failure(404,'NOT_FOUND');
-    if(channel!=='agent' && !admin)failure(403,'OWNER_ONLY');
+    if(channel!=='agent' && channel!=='mcp' && !admin)failure(403,'OWNER_ONLY');
     if(match[2] && !admin)failure(403,'OWNER_ONLY');
     const j=jobs.get(match[1]);
-    if(!j)failure(404,'NOT_FOUND');
+    if(!j || (!admin && j.source!==channel) ||
+      (channel==='mcp' && !changeIds.includes(j.id)))failure(404,'NOT_FOUND');
     if(!match[2] && method==='GET') return view(j);
     if(!match[2] || method!=='POST' || body!==undefined) failure(400,'INVALID');
     if(j.state!=='pending')failure(409,'CLOSED');
     if(match[2]==='reject')return state(j,'rejected');
     if(busy.has(j.id))failure(429,'BUSY');
     busy.add(j.id);
+    try{return await execute(j)}finally{busy.delete(j.id)}
+  }
+  async function execute(j){
     state(j,'running');
     try{
       const answer=await invoke(items.get(j.id),{phase:'execute',digest:j.digest,
@@ -97,7 +118,6 @@ export function changes(items,owner,invoke,log,now=Date.now) {
       if(answer?.applied===true)return state(j,'applied');
       if(knownErrors.includes(answer?.error))return state(j,'failed',answer.error);
     }catch{ /* Connection loss makes the outcome uncertain. Never retry automatically. */ }
-    finally{busy.delete(j.id)}
     return state(j,'unknown','VERIFY_MANUALLY');
   }
   return async(req,source,send)=>{
@@ -114,7 +134,13 @@ export function changes(items,owner,invoke,log,now=Date.now) {
           try{body=JSON.parse(raw)}catch{failure(400,'INVALID')}
         }
       }
-      send(200,await route(req.method,req.url,source,req.headers['x-remote-user-id'],body));
+      const data=await route(req.method,req.url,source,req.headers['x-remote-user-id'],body,req.headers.authorization);
+      if(source==='mcp'){
+        const {old,detail,text,...summary}=data;
+        if(req.url==='/v1/requests/read')summary.text=text;
+        return send(200,summary);
+      }
+      send(200,data);
     }catch(e){send(e.status||502,{error:e.reason||'UNAVAILABLE'})}
   };
 }

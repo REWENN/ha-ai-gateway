@@ -15,7 +15,7 @@ p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-he
 .ok{color:#77e1c4}.warning,.busy{color:#ffd27a}.error,.denied{color:#ff9999}
 #queue small{overflow-wrap:anywhere} .preview{background:#0b141a;padding:12px;border-radius:8px;tab-size:4} #refresh{font-size:13px;padding:5px 10px;margin-left:10px}
 </style>
-<main><header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><rect x="14" y="3" width="12" height="10" rx="3"/><path d="M20 13v7H8v6m12-6h12v6"/><rect x="2" y="26" width="12" height="10" rx="3"/><rect x="26" y="26" width="12" height="10" rx="3"/></svg><h1>HA AI Gateway</h1><small>Изменения по заявке</small></header>
+<main><header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><rect x="14" y="3" width="12" height="10" rx="3"/><path d="M20 13v7H8v6m12-6h12v6"/><rect x="2" y="26" width="12" height="10" rx="3"/><rect x="26" y="26" width="12" height="10" rx="3"/></svg><h1>HA AI Gateway</h1><small>Доступ настраивается в интеграции HA</small></header>
 <section><h2>Заявки <button id="refresh">Обновить</button></h2><div id="queue" aria-live="polite"></div></section>
 <section><h2>Узлы</h2><div id="targets">Подключение…</div></section>
 <section><h2>Результаты этой сессии</h2><div id="log" aria-live="polite"><small>Выберите проверку. Результаты будут доступны до перезагрузки страницы.</small></div></section></main>
@@ -80,7 +80,8 @@ async function loadQueue(){
       const row=make(queue,'article','');
       make(row,'strong',j.id+' · '+kinds[j.kind]+' · '+j.name);
       make(row,'span',stages[j.state]||j.state,j.state==='applied'?'ok':'warning');
-      make(row,'p',j.detail);make(row,'small',j.request+' · до '+new Date(j.expires).toLocaleTimeString());
+      make(row,'p',j.detail);
+      make(row,'small',(j.source==='mcp'?'MCP':'Клиент')+' · '+(j.mode==='full'?'Полный доступ':j.state==='pending'?'До '+new Date(j.expires).toLocaleTimeString():'По заявке')+' · '+j.request);
       if(j.error)make(row,'p',j.error,'error');
       if(j.state==='pending'){
         if(j.kind!=='command'){

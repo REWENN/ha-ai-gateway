@@ -16,7 +16,7 @@ function check(condition, code = 'INVALID_CONFIG') {
 export function parseConfig(raw) {
   check(Array.isArray(raw?.targets) && raw.targets.length <= 32);
   check(raw.agent_enabled === undefined || typeof raw.agent_enabled === 'boolean');
-  check(Object.keys(raw).every(k=>['targets','agent_enabled','approver_id','mcp_targets'].includes(k)));
+  check(Object.keys(raw).every(k=>['targets','agent_enabled','approver_id','mcp_targets','mcp_changes'].includes(k)));
   check(raw.approver_id===undefined || (typeof raw.approver_id==='string' && /^[a-f0-9]{32}$/.test(raw.approver_id)));
   const items = new Map();
   for (const t of raw.targets) {
@@ -50,6 +50,11 @@ export function parseConfig(raw) {
     const ids = raw.mcp_targets;
     check(Array.isArray(ids) && new Set(ids).size === ids.length &&
       ids.every(id=>items.has(id) && diagnostics(items.get(id)).length));
+  }
+  if (raw.mcp_changes !== undefined) {
+    const ids = raw.mcp_changes;
+    check(Array.isArray(ids) && new Set(ids).size === ids.length &&
+      ids.every(id=>raw.mcp_targets?.includes(id) && items.get(id)?.changes));
   }
   return items;
 }

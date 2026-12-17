@@ -6,6 +6,7 @@ import { parseConfig } from '../ai_gateway/gateway.mjs';
 import { connectionArgs } from '../ai_gateway/ssh.mjs';
 
 const owner='1'.repeat(32);
+const fullKey='b'.repeat(64);
 const cfg={approver_id:owner,targets:[{id:'demo',ssh:{user:'observer',host:'example.org',port:22,actions:['disk']},
   changes:{files:['note'],commands:['backup']}}]};
 const post={id:'demo',kind:'replace',name:'note',text:'new text'};
@@ -15,11 +16,11 @@ function fixture(execute=async()=>({applied:true})){
   const handler=changes(parseConfig(cfg),owner,async(t,p)=>{
     if(p.phase==='execute'){calls.push(p);return execute(p)}
     return {detail:'/srv/demo',text:p.text??'file',old:'previous',digest:'f'.repeat(64)};
-  },e=>logs.push(e),()=>now);
-  const api=async(path='',body,source='agent',user,method='POST',header='1')=>{
+  },e=>logs.push(e),()=>now,['demo'],fullKey);
+  const api=async(path='',body,source='agent',user,method='POST',header='1',authorization)=>{
     const input=JSON.stringify(body)||'';
     const req=Object.assign(Readable.from([Buffer.from(input)]),{
-      url:'/v1/requests'+path,method,headers:{'content-length':Buffer.byteLength(input),'x-gateway-request':header,'x-remote-user-id':user}
+      url:'/v1/requests'+path,method,headers:{authorization,'content-length':Buffer.byteLength(input),'x-gateway-request':header,'x-remote-user-id':user}
     });
     let r;
     await handler(req,source,(code,data)=>{r={code,...data}});
@@ -27,6 +28,51 @@ function fixture(execute=async()=>({applied:true})){
   };
   return {api,calls,logs,advance:()=>now+=600001};
 }
+test('MCP opt-in, owner approval, private previews and isolated status', async()=>{
+  assert.throws(()=>parseConfig({...cfg,mcp_changes:['demo']}));
+  assert.throws(()=>parseConfig({...cfg,mcp_targets:['demo'],mcp_changes:['other']}));
+  const {api,calls,logs}=fixture();
+  const j=await api('',post,'mcp',owner,'POST','1','Bearer '+fullKey);
+  assert.equal(j.state,'pending');
+  assert.equal(j.text,undefined);
+  const path='/'+j.request;
+  for(const action of ['approve','reject'])
+    assert.equal((await api(path+'/'+action,undefined,'mcp',owner)).code,403);
+  assert.equal((await api('',undefined,'mcp',owner,'GET')).code,403);
+  assert.equal((await api(path,undefined,'agent',owner,'GET')).code,404);
+  assert.equal((await api(path,undefined,'ingress',owner,'GET')).text,post.text);
+  assert.equal(calls.length,0);
+  assert.equal((await api(path+'/approve',undefined,'ingress',owner)).state,'applied');
+  const status=await api(path,undefined,'mcp',owner,'GET');
+  assert.equal(status.state,'applied');
+  assert.equal(status.old,undefined);
+  assert.equal(calls.length,1);
+  assert.ok(logs.every(x=>x.source==='mcp' && x.mode==='approval'));
+});
+test('read route cannot submit operations or access other targets',async()=>{
+  const {api,calls}=fixture();
+  const body={id:'demo',kind:'read',name:'note'};
+  assert.equal((await api('/read',body,'mcp')).text,'file');
+  assert.equal((await api('/read',post,'mcp')).code,400);
+  assert.equal((await api('/read',{...body,id:'hidden'},'mcp')).code,403);
+  assert.equal((await api('',body,'mcp')).code,400);
+  assert.equal(calls.length,0);
+});
+test('direct execution requires separate credential and the MCP channel', async()=>{
+  const {api,calls,logs}=fixture();
+  const direct=(source,token,body=post)=>api('/execute',body,source,owner,'POST','1','Bearer '+token);
+  for(const source of ['agent','ingress'])assert.ok((await direct(source,fullKey)).code>=400);
+  for(const token of ['', 'a'.repeat(64)])assert.equal((await direct('mcp',token)).code,403);
+  assert.equal((await direct('mcp',fullKey,{...post,name:'other'})).code,403);
+  assert.equal(calls.length,0);
+  const j=await direct('mcp',fullKey);
+  assert.equal(j.state,'applied');
+  assert.equal(j.mode,'full');
+  assert.equal(calls.length,1);
+  assert.deepEqual(logs.map(x=>x.state),['running','applied']);
+  assert.doesNotMatch(JSON.stringify(logs),/bbbbbbbb|new text|previous/);
+  assert.equal((await api('/'+j.request+'/approve',undefined,'ingress',owner)).code,409);
+});
 test('operations require explicit owner, SSH and separate identity',()=>{
   assert.throws(()=>parseConfig({...cfg,approver_id:undefined}));
   const args=connectionArgs(cfg.targets[0],'/config','demo.ops','haig-v1',false);

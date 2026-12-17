@@ -1,4 +1,22 @@
 {
+  "options": {
+    "step": {
+      "init": {
+        "title": "HA AI Gateway",
+        "description": "By default each server change requires approval in the HA AI Gateway panel.",
+        "data": {
+          "full_access": "Full access"
+        }
+      },
+      "confirm": {
+        "title": "Enable full access?",
+        "description": "All MCP clients of the linked user will be able to administer HA, including automations and hidden devices, and run configured server operations without approval. Access persists until disabled."
+      }
+    },
+    "error": {
+      "admin_required": "The linked HA account must be an administrator."
+    }
+  },
   "config": {
     "step": {
       "user": {
