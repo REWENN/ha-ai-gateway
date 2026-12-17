@@ -22,6 +22,7 @@ try {
     $crt.Dispose()
     $rsa.Dispose()
   }
+  Copy-Item "$dir/stranger.crt" "$dir/mcp-client.crt"
   $env:HA_GATEWAY_TEST_DIR=$dir
   $suites = @("$PSScriptRoot/gateway.test.mjs", "$PSScriptRoot/ssh.test.mjs", "$PSScriptRoot/changes.test.mjs")
   if ($WithSsh) { $suites += "$PSScriptRoot/ssh.integration.mjs" }
@@ -35,5 +36,6 @@ try {
       if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
     }
   }
+  if (Test-Path "$dir/mcp-client.crt") { Remove-Item -LiteralPath "$dir/mcp-client.crt" }
   [System.IO.Directory]::Delete($dir)
 }

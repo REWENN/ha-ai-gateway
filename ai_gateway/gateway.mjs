@@ -16,7 +16,7 @@ function check(condition, code = 'INVALID_CONFIG') {
 export function parseConfig(raw) {
   check(Array.isArray(raw?.targets) && raw.targets.length <= 32);
   check(raw.agent_enabled === undefined || typeof raw.agent_enabled === 'boolean');
-  check(Object.keys(raw).every(k=>['targets','agent_enabled','approver_id'].includes(k)));
+  check(Object.keys(raw).every(k=>['targets','agent_enabled','approver_id','mcp_targets'].includes(k)));
   check(raw.approver_id===undefined || (typeof raw.approver_id==='string' && /^[a-f0-9]{32}$/.test(raw.approver_id)));
   const items = new Map();
   for (const t of raw.targets) {
@@ -46,7 +46,16 @@ export function parseConfig(raw) {
     check(actions.length > 0);
     items.set(t.id, { ...t, actions });
   }
+  if (raw.mcp_targets !== undefined) {
+    const ids = raw.mcp_targets;
+    check(Array.isArray(ids) && new Set(ids).size === ids.length &&
+      ids.every(id=>items.has(id) && diagnostics(items.get(id)).length));
+  }
   return items;
+}
+// Only built-in diagnostics. Custom probes may return private data or have side effects.
+export function diagnostics(t) {
+  return [...(t.ssh?.actions ?? []), ...(t.https ? ['https'] : [])];
 }
 export function catalog(items) {
   return Array.from(items.values(), ({id,actions,changes}) => changes ? {id,actions,changes} : {id,actions});

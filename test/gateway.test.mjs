@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { request } from 'node:https';
 import http from 'node:http';
 import { parseConfig,catalog,analyzePilot,sshArgs,gateway,timingReport } from '../ai_gateway/gateway.mjs';
-import { makeHandler,build } from '../ai_gateway/server.mjs';
+import { makeHandler,build,mcpHandler } from '../ai_gateway/server.mjs';
 import { call } from '../ai_gateway/client.mjs';
 
 const ssh = {id:'lab',ssh:{host:'lab.example.org',port:22,user:'observer',actions:['uptime','disk']}};
@@ -98,6 +98,48 @@ test('Panel, checks, unknown operations, request bodies and CSRF header',async t
   assert.doesNotMatch(JSON.stringify(logs),/private/);
 });
 const dir=process.env.HA_GATEWAY_TEST_DIR;
+test('MCP opt-in, catalog isolation, redaction and denied routes',async ()=>{
+  assert.equal(build({targets:[]}).mcp,null);
+  for (const ids of [null,{},'lab',['lab','lab'],['other'],['hidden']])
+    assert.throws(()=>parseConfig({targets:[ssh,{id:'hidden',pilot:'lab'}],mcp_targets:ids}));
+  const items=parseConfig({approver_id:'a'.repeat(32),targets:[
+    {id:'hidden',https:['hidden.example.org']},
+    {...ssh,changes:{commands:['restart'],files:['note']},ssh:{...ssh.ssh,
+      actions:['service'],unit:'sample.service',probes:{custom:['whoami']}}}
+  ]});
+  const calls=[];
+  const handler=mcpHandler(items,['lab'],async (...args)=>{
+    calls.push(args);
+    return {request:'id',state:'ok',data:{output:'private',metrics:{ActiveState:'active'}}};
+  },noop);
+  async function send(url,method='POST') {
+    let status,body;
+    await handler({url,method,headers:{'x-gateway-request':'1'},socket:{authorized:true}},
+      {setHeader:noop,writeHead:s=>{status=s},end:b=>{body=JSON.parse(b)}});
+    return {status,body};
+  }
+  assert.deepEqual((await send('/v1/targets','GET')).body,[{id:'lab',actions:['service']}]);
+  for(const path of ['requests','requests/approve','check/hidden/https','check/lab/custom','check/lab/../service'])
+    assert.ok([403,404].includes((await send('/v1/'+path)).status));
+  const result=await send('/v1/check/lab/service');
+  assert.deepEqual(result.body.data,{unit:'sample.service',metrics:{ActiveState:'active'}});
+  assert.deepEqual(calls,[['lab','service','mcp']]);
+});
+test('MCP uses a distinct trust store and rejects the agent',{skip:!dir},async t=>{
+  const {mcp}=build({targets:[ssh],mcp_targets:['lab']},dir,noop);
+  const port=await listen(t,mcp);
+  await assert.rejects(call('127.0.0.1',dir,undefined,undefined,port));
+  const result=await new Promise((resolve,reject)=>{
+    const req=request({host:'127.0.0.1',port,path:'/v1/targets',agent:false,ca:read(dir+'/server-ca.crt'),
+      key:read(dir+'/stranger.key'),cert:read(dir+'/stranger.crt')},res=>{
+      let data='';res.on('data',b=>{data+=b});
+      res.on('end',()=>resolve([res.statusCode,Number(res.headers['content-length']),Buffer.byteLength(data)]));
+    });
+    req.on('error',reject);req.end();
+  });
+  assert.equal(result[0],200);
+  assert.ok(result[1]>0 && result[1]===result[2]);
+});
 test('Paired client → HTTPS server → simulated pilot → redacted audit',{skip:!dir},async t=>{
   const logs=[];
   const report={...sample,checked_utc:new Date().toISOString(),sensitive:'not-for-client'};

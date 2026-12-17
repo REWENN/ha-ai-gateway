@@ -1,0 +1,13 @@
+{
+  "domain": "ha_ai_gateway",
+  "name": "HA AI Gateway",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [
+    "llm"
+  ],
+  "documentation": "https://github.com/REWENN/ha-ai-gateway",
+  "iot_class": "local_polling",
+  "single_config_entry": true,
+  "version": "0.4.0"
+}

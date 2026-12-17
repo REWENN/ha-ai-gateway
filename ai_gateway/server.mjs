@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { readFileSync as read } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { parseConfig, catalog, gateway, run } from './gateway.mjs';
+import { parseConfig, catalog, gateway, run, diagnostics } from './gateway.mjs';
 
 export function makeHandler(items, execute, source, allowed, page, requests) {
   return async (req,res) => {
@@ -11,8 +11,9 @@ export function makeHandler(items, execute, source, allowed, page, requests) {
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'");
     const send = (status,obj) => {
-      res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});
-      res.end(JSON.stringify(obj));
+      const body=JSON.stringify(obj);
+      res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(body)});
+      res.end(body);
     };
     if (!allowed(req)) return send(403,{error:'forbidden'});
     if (requests && req.url.startsWith('/v1/requests'))return requests(req,source,send);
@@ -32,6 +33,20 @@ export function makeHandler(items, execute, source, allowed, page, requests) {
     } catch { send(500,{error:'internal'}); }
   };
 }
+export function mcpHandler(items,ids,execute,log) {
+  const visible = new Map(ids.map(id=>[id,{id,actions:diagnostics(items.get(id))}]));
+  async function check(id,action) {
+    if (!visible.get(id)?.actions.includes(action)) {
+      log({source:'mcp',at:new Date().toISOString(),state:'denied'});
+      return {state:'denied'};
+    }
+    const {data,...result} = await execute(id,action,'mcp');
+    const unit = action==='service' ? items.get(id).ssh.unit : undefined;
+    const uptime = action==='uptime' ? data?.output?.match(/\bup\s+([0-9a-z: ,]+?),\s+\d+ users?\b/)?.[1] : undefined;
+    return {...result,data:{unit,uptime,metrics:data?.metrics,sites:data?.sites,issues:data?.issues}};
+  }
+  return makeHandler(visible,check,'mcp',r=>r.socket.authorized);
+}
 export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record))) {
   const items = parseConfig(raw);
   const execute = gateway(items,log,(t,a)=>run(t,a,dir));
@@ -39,19 +54,24 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
   const page = read(new URL('./index.html',import.meta.url));
   const ingress = http.createServer({headersTimeout:5000,requestTimeout:10000},
     makeHandler(items,execute,'ingress',r=>r.socket.remoteAddress==='172.30.32.2',page,requests));
-  const agent = raw.agent_enabled === true ? https.createServer({
-    cert:read(dir+'/server.crt'),key:read(dir+'/server.key'),ca:read(dir+'/client-ca.crt'),
+  const listenTLS = (trust,handler)=>https.createServer({
+    cert:read(dir+'/server.crt'),key:read(dir+'/server.key'),ca:read(dir+'/'+trust),
     requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.3',handshakeTimeout:6000,
     headersTimeout:5000,requestTimeout:10000
-  },makeHandler(items,execute,'agent',r=>r.socket.authorized,null,requests)) : null;
-  return {ingress,agent};
+  },handler);
+  const agent = raw.agent_enabled === true ? listenTLS('client-ca.crt',
+    makeHandler(items,execute,'agent',r=>r.socket.authorized,null,requests)) : null;
+  const mcp = raw.mcp_targets?.length ? listenTLS('mcp-client.crt',
+    mcpHandler(items,raw.mcp_targets,execute,log)) : null;
+  return {ingress,agent,mcp};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const raw = JSON.parse(read('/config/targets.json','utf8'));
-    const {ingress,agent} = build(raw);
+    const {ingress,agent,mcp} = build(raw);
     ingress.listen(8099,'0.0.0.0');
     agent?.listen(8443,'0.0.0.0');
-    console.log('HA AI Gateway ready. Agent mTLS: '+Boolean(agent));
+    mcp?.listen(8444,'0.0.0.0');
+    console.log('HA AI Gateway ready. Agent mTLS: '+Boolean(agent)+'. MCP mTLS: '+Boolean(mcp));
   } catch { console.error('Check /config/targets.json and TLS files.'); process.exitCode=1; }
 }

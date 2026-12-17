@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "HA AI Gateway",
+        "data": {
+          "user_id": "ID пользователя HA для диагностики через MCP"
+        }
+      }
+    },
+    "error": {
+      "invalid_user": "Укажите активного пользователя HA"
+    },
+    "abort": {
+      "already_configured": "Интеграция уже настроена"
+    }
+  }
+}
