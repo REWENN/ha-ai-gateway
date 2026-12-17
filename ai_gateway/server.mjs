@@ -1,0 +1,54 @@
+import http from 'node:http';
+import https from 'node:https';
+import { readFileSync as read } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { parseConfig, catalog, gateway } from './gateway.mjs';
+
+export function makeHandler(items, execute, source, allowed, page) {
+  return async (req,res) => {
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'");
+    const send = (status,obj) => {
+      res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify(obj));
+    };
+    if (!allowed(req)) return send(403,{error:'forbidden'});
+    if (page && req.method==='GET' && req.url==='/') {
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
+      return res.end(page);
+    }
+    if (req.method==='GET' && req.url==='/v1/targets') return send(200,catalog(items));
+    const match = /^\/v1\/check\/([a-z][a-z0-9_-]{0,39})\/([a-z]{1,16})$/.exec(req.url);
+    if (!match) return send(404,{error:'not_found'});
+    if (req.method!=='POST' || req.headers['x-gateway-request']!=='1' ||
+        req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0)!==0)
+      return send(400,{error:'empty_post_required'});
+    try {
+      const r = await execute(match[1],match[2],source);
+      send(({denied:403,busy:429,error:502})[r.state] ?? 200,r);
+    } catch { send(500,{error:'internal'}); }
+  };
+}
+export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(record))) {
+  const items = parseConfig(raw);
+  const execute = gateway(items,log);
+  const page = read(new URL('./index.html',import.meta.url));
+  const ingress = http.createServer({headersTimeout:5000,requestTimeout:10000},
+    makeHandler(items,execute,'ingress',r=>r.socket.remoteAddress==='172.30.32.2',page));
+  const agent = raw.agent_enabled === true ? https.createServer({
+    cert:read(dir+'/server.crt'),key:read(dir+'/server.key'),ca:read(dir+'/client-ca.crt'),
+    requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.3',handshakeTimeout:6000,
+    headersTimeout:5000,requestTimeout:10000
+  },makeHandler(items,execute,'agent',r=>r.socket.authorized)) : null;
+  return {ingress,agent};
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const raw = JSON.parse(read('/config/targets.json','utf8'));
+    const {ingress,agent} = build(raw);
+    ingress.listen(8099,'0.0.0.0');
+    agent?.listen(8443,'0.0.0.0');
+    console.log('HA AI Gateway ready. Agent mTLS: '+Boolean(agent));
+  } catch { console.error('Check /config/targets.json and TLS files.'); process.exitCode=1; }
+}

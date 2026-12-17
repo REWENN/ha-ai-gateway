@@ -1,0 +1,8 @@
+{
+  "agent_enabled": false,
+  "targets": [
+    {"id": "website", "https": ["example.org"]},
+    {"id": "linux", "ssh": {"host":"linux.example.org", "port":22, "user":"observer",
+      "actions":["disk","uptime","memory","failed"]}}
+  ]
+}

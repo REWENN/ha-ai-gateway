@@ -1,0 +1,36 @@
+# PowerShell 7. Disposable, self-signed fixtures, never added to a trust store.
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path ([System.IO.Path]::GetTempPath()) ('gateway-test-' + [guid]::NewGuid().ToString('N'))
+[void][System.IO.Directory]::CreateDirectory($dir)
+try {
+  foreach ($name in 'server','client','stranger') {
+    $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+    $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+      "CN=$name", $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+      [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    if ($name -eq 'server') {
+      $san = [System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+      $san.AddIpAddress([System.Net.IPAddress]::Loopback)
+      $req.CertificateExtensions.Add($san.Build())
+    }
+    $now = [DateTimeOffset]::UtcNow
+    $crt = $req.CreateSelfSigned($now.AddMinutes(-2), $now.AddMinutes(10))
+    [System.IO.File]::WriteAllText("$dir/$name.crt",$crt.ExportCertificatePem())
+    [System.IO.File]::WriteAllText("$dir/$name-ca.crt",$crt.ExportCertificatePem())
+    [System.IO.File]::WriteAllText("$dir/$name.key",$rsa.ExportPkcs8PrivateKeyPem())
+    $crt.Dispose()
+    $rsa.Dispose()
+  }
+  $env:HA_GATEWAY_TEST_DIR=$dir
+  node --test "$PSScriptRoot/gateway.test.mjs"
+  if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+} finally {
+  Remove-Item Env:HA_GATEWAY_TEST_DIR -ErrorAction SilentlyContinue
+  foreach ($name in 'server','client','stranger') {
+    foreach ($suffix in '.crt','-ca.crt','.key') {
+      $p = Join-Path $dir ($name + $suffix)
+      if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
+    }
+  }
+  [System.IO.Directory]::Delete($dir)
+}

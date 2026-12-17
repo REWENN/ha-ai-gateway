@@ -1,0 +1,15 @@
+# Local configuration, private test outputs and credentials
+targets.json
+*.local.json
+*.key
+*.pem
+*.crt
+*.pfx
+*.p12
+known_hosts*
+.env
+.env.*
+*.log
+*.zip
+node_modules/
+.DS_Store

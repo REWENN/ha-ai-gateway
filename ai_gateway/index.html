@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HA AI Gateway</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101920;color:#edf4f9;font:16px/1.5 system-ui,sans-serif}
+main{max-width:920px;margin:auto;padding:clamp(16px,5vw,56px)}header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+svg{width:36px;color:#67ddc4}h1{font-size:23px;margin:0;letter-spacing:-.7px}small{font-size:13px;color:#9eb3c5}
+header small{margin-left:auto;border:1px solid #375955;border-radius:20px;padding:4px 12px;color:#8ce5ce}
+h2{font-size:15px;margin:0 0 16px;font-weight:600;letter-spacing:1.2px;text-transform:uppercase;color:#b1c2d1}
+section{margin-top:32px}article{border-top:1px solid #33434e;padding:18px 0;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+strong{font-size:18px;overflow-wrap:anywhere;margin-right:auto}button{background:#243845;border:1px solid #425767;color:#e4f6ff;padding:10px 15px;border-radius:8px;font:inherit;cursor:pointer}
+button:hover,button:focus{border-color:#67ddc4}button:disabled{opacity:.5;cursor:progress}
+#log article{background:#192730;border:1px solid #33434e;padding:18px;border-radius:12px;margin-bottom:12px}
+p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-height:320px;overflow:auto;color:#c9dbe9}
+.ok{color:#77e1c4}.warning,.busy{color:#ffd27a}.error,.denied{color:#ff9999}
+</style>
+<main><header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><rect x="14" y="3" width="12" height="10" rx="3"/><path d="M20 13v7H8v6m12-6h12v6"/><rect x="2" y="26" width="12" height="10" rx="3"/><rect x="26" y="26" width="12" height="10" rx="3"/></svg><h1>HA AI Gateway</h1><small>Только чтение</small></header>
+<section><h2>Узлы</h2><div id="targets">Подключение…</div></section>
+<section><h2>Результаты этой сессии</h2><div id="log" aria-live="polite"><small>Выберите проверку. Результаты будут доступны до перезагрузки страницы.</small></div></section></main>
+<script>
+const labels={https:'HTTPS',pilot:'Отчёт пилота',disk:'Диск',memory:'Память',uptime:'Время работы',failed:'Сбои служб'};
+const states={ok:'Выполнено',warning:'Требует внимания',busy:'Узел занят',denied:'Запрещено',error:'Ошибка'};
+const targets=document.querySelector('#targets'), log=document.querySelector('#log');
+function make(parent,tag,value,cls=''){const el=document.createElement(tag);el.className=cls;el.textContent=value;parent.append(el);return el}
+async function check(id,op,button){
+  button.disabled=true;
+  log.querySelector(':scope > small')?.remove();
+  const box=document.createElement('article');log.prepend(box);
+  while(log.children.length>15)log.lastElementChild.remove();
+  make(box,'strong',id+' · '+labels[op]);
+  const badge=make(box,'span','Проверка…');
+  try{
+    const r=await (await fetch('./v1/check/'+id+'/'+op,{method:'POST',headers:{'X-Gateway-Request':'1'}})).json();
+    if(!r.state)throw Error();
+    badge.className=r.state;badge.textContent=states[r.state];
+    const d=r.data||{};
+    if(d.sites)for(const s of d.sites){
+      make(box,'p',s.host+' · '+(s.http?'HTTP '+s.http+' · TLS ещё '+(s.days??'—')+' дн.':'Нет ответа')+' · '+s.ms+' мс');
+      const p=s.phases;
+      if(p)make(box,'small','Поиск адреса '+(p.lookup??'—')+' мс · TCP '+(p.tcp??'—')+' мс · TLS '+(p.tls??'—')+' мс · Ответ '+(p.headers??'—')+' мс');
+    }
+    if(d.checkedAt)make(box,'p','SSH '+(d.ssh?'✓':'×')+' · Caddy '+d.caddy+' · APT по кэшу '+(d.updatesCached??'—')+' · возраст списка '+(d.aptAgeHours??'—')+' ч');
+    if(d.output!==undefined)make(box,'pre',d.output||'Нет записей');
+    if(d.issues?.length)make(box,'p',d.issues.join(' · '),'warning');
+    make(box,'small',new Date(r.at).toLocaleTimeString()+' · '+r.ms+' мс · '+r.request.slice(0,8));
+  }catch{badge.textContent='Ошибка связи';badge.className='error'}
+  finally{button.disabled=false}
+}
+fetch('./v1/targets').then(r=>r.json()).then(list=>{
+  targets.textContent=list.length?'':'Добавьте узлы в targets.json';
+  for(const t of list){
+    const row=make(targets,'article','');make(row,'strong',t.id);
+    for(const a of t.actions){const b=make(row,'button',labels[a]);b.onclick=()=>check(t.id,a,b)}
+  }
+}).catch(()=>{targets.textContent='Не удалось получить список узлов'});
+</script></html>
