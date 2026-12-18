@@ -78,13 +78,33 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     live.delete(id);clearTimeout(s.timer);s.controller.abort();
     log({id,kind:'shell',state:reason,at:new Date(now()).toISOString()});
   }
-  function active(id){
+  function active(id,at=now()){
     const s=live.get(id);
     if(!s)return;
-    if((s.until && (now()>=s.until || now()<s.start))||!status().master||!visible.has(id)||items.get(id)?.revision!==s.revision){
+    if((s.until && (at>=s.until || at<s.start))||!status().master||!visible.has(id)||items.get(id)?.revision!==s.revision){
       stop(id,'expired');return;
     }
     return s;
+  }
+  function setDeadline(id,s,minutes,at){
+    clearTimeout(s.timer);
+    s.until=minutes?at+minutes*60000:null;
+    s.timer=undefined;
+    if(s.until!==null){
+      const timer=setTimeout(()=>{
+        // A replaced timer must never close this or a later session.
+        if(live.get(id)===s && s.timer===timer)stop(id,'expired');
+      },Math.max(1,s.until-now())).unref();
+      s.timer=timer;
+    }
+  }
+  function reschedule(id,token,minutes,confirmManual){
+    const at=now(),s=active(id,at);
+    requireAccess(s&&s.token===token,'SESSION_ENDED',409);
+    requireAccess([15,60,0].includes(minutes),'INVALID_DURATION',400);
+    if(minutes===0&&s.until!==null)requireAccess(confirmManual===true,'CONFIRM_MANUAL',400);
+    setDeadline(id,s,minutes,at);
+    log({id,kind:'shell',state:'rescheduled',minutes,at:new Date(at).toISOString()});
   }
   function open(id,slot,minutes,user=items.get(id)?.ssh?.user,password,shared=false){
     requireAccess(typeof user==='string' && /^[a-z_][a-z0-9_-]{0,39}$/.test(user));
@@ -94,11 +114,10 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     else requireAccess(password===undefined?publicKey(slot):!slot && validPassword(password));
     requireAccess(status().master,'MASTER_OFF');
     requireAccess([15,60,0].includes(minutes),'INVALID_DURATION',400);
-    const s={token:randomUUID(),start:now(),user,slot,password,shared,revision:t.revision,controller:new AbortController(),
-      until:minutes?now()+minutes*60000:null};
-    if(minutes)s.timer=setTimeout(()=>stop(id,'expired'),minutes*60000).unref();
+    const at=now(),s={token:randomUUID(),start:at,user,slot,password,shared,revision:t.revision,controller:new AbortController()};
+    setDeadline(id,s,minutes,at);
     live.set(id,s);
-    log({id,kind:'shell',state:'opened',minutes,at:new Date(now()).toISOString()});
+    log({id,kind:'shell',state:'opened',minutes,at:new Date(at).toISOString()});
   }
   function info(id){
     const s=active(id);
@@ -148,9 +167,10 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
       requireAccess(active(id)===s);
       let result;
       try{
-        const timeout=s.until?Math.min(30000,Math.max(1,s.until-now())):30000;
         const key=s.shared?join(base.keyDir??'/config',id+'.key'):s.slot?path(s.slot):undefined;
-        result=await run(t,key,text,s.controller.signal,timeout);
+        // The current deadline aborts the same controller. Do not pin a command to
+        // an old deadline, but keep the independent 30-second execution cap.
+        result=await run(t,key,text,s.controller.signal,30000);
       }catch{result={state:'unknown',error:'SSH_ERROR'}}
       if(containsSourceProof(result.stdout,result.stderr))result={state:'unknown',error:'VERIFY_MANUALLY'};
       if(active(id)!==s)result={state:'unknown',error:'REVOKED'};
@@ -166,6 +186,6 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     }
     return rows;
   }
-  return {prepare,drop,publicKey,open,stop,info,activeRows,execute,check,history,
+  return {prepare,drop,publicKey,open,reschedule,stop,info,activeRows,execute,check,history,
     closeAll(){for(const id of live.keys())stop(id,'disabled')}};
 }

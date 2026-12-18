@@ -280,10 +280,18 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
   }
   function update(input,metadataByMember,compact=false){
     requireValue(input && input.rev===db.rev,'STALE');
-    const data=structuredClone(db), {op,id}=input;
+    const {op,id}=input,target=items.get(id);
+    if(op==='reschedule'){
+      requireValue(target?.ssh && visible.has(id));
+      requireValue(Object.keys(input).every(k=>['op','id','rev','session','minutes','confirmManual'].includes(k)));
+      shell.reschedule(id,input.session,input.minutes,input.confirmManual);
+      // Live authority only. Do not write devices.json or refresh the static catalog.
+      db.rev=randomUUID();
+      return compact?status():list();
+    }
+    const data=structuredClone(db);
     const idx=data.rows.findIndex(t=>t.id===id),old=data.rows[idx];
     let row,create;
-    const target=items.get(id);
     if(['prepare','unlock','lock'].includes(op)){
       requireValue(target?.ssh && visible.has(id));
       if(target.shared && op!=='lock'){
@@ -543,7 +551,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       }
       requireValue(bytes<=16384,'PAYLOAD_TOO_LARGE');
       return send(200,update(input,undefined,req.headers['x-gateway-status-only']==='1'));
-    }catch(e){send(({PAYLOAD_TOO_LARGE:413,REGISTRY_UNAVAILABLE:503,GROUP_SAVE_BUSY:409})[e.reason]||400,
+    }catch(e){send(({PAYLOAD_TOO_LARGE:413,REGISTRY_UNAVAILABLE:503,GROUP_SAVE_BUSY:409,SESSION_ENDED:409})[e.reason]||400,
       {error:e.reason||'INVALID_DEVICE'})}
   }
   return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,sourceDDNS,get home(){return db.home},get homeRevision(){return homeRevision},get catalogRevision(){return catalogRev}};
