@@ -126,3 +126,94 @@ test('the real Ingress picker filters by device and room, shows current states, 
   await card.getByText('Удалить',{exact:true}).click();await card.waitFor({state:'detached'});
   assert.equal(reg.visible.size,0);assert.deepEqual(errors,[]);
 });
+
+test('thousand-device picker and thousand-entity draft stay pageable, with filtered bulk selection and atomic save',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'haig-scale-ui-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const k=i=>i.toString(16).padStart(32,'0'), owner='a'.repeat(32), allDevices=1100, allEntities=1065;
+  const items=new Map(), dev=k(1042), room={key:'lab',label:'Лаборатория'};
+  const registry=Array.from({length:allDevices},(_,i)=>({key:k(i+1),label:'Стенд '+String(i+1).padStart(4,'0'),rooms:[room]}));
+  const members=Array.from({length:allEntities},(_,i)=>({key:k(i+1),entity:'switch.scale_'+String(i+1).padStart(4,'0'),
+    label:'Сущность '+String(i+1).padStart(4,'0'),supported:true,control:true,room,state:'off'}));
+  const byKey=new Map(members.map(m=>[m.key,m])), checks=[];
+  const raw={approver_id:owner,targets:Array.from({length:39},(_,i)=>({id:'website_'+i,https:['example.org']}))};
+  const pageAt=(rows,cursor)=>{
+    const remaining=rows.filter(r=>r.key>cursor);
+    return {ok:true,rows:remaining.slice(0,24),next:remaining.length>24?remaining[23].key:null};
+  };
+  const discover=async q=>{
+    if(q.view==='devices')return pageAt(registry,q.cursor);
+    if(q.view==='entities')return pageAt(members,q.cursor);
+    assert.equal(q.device,dev);assert.ok(q.members.length>0&&q.members.length<=48);
+    checks.push(q);
+    assert.ok(q.members.every(m=>byKey.get(m.key)?.entity===m.entity));
+    assert.equal(items.size,39); // No member is active during either verification pass.
+    return {ok:true,...(q.include_room?{rows:q.members.map(m=>({key:m.key,entity:m.entity,room:room.label}))}:{})};
+  };
+  const reg=devices(raw,items,dir,()=>{},()=>({online:true,master:true}),discover);
+  const read=name=>readFileSync(new URL('../ai_gateway/'+name,import.meta.url),'utf8');
+  const [ui,script]=read('devices.html').split('<script>');
+  const page=read('index.html').replace('<!-- DEVICES -->',()=>ui).replace('<!-- DEVICES_SCRIPT -->',()=>'<script>'+script);
+  const srv=createServer(makeHandler(items,async()=>({state:'ok',ms:1,data:{metrics:{state:'on'}}}),'ingress',()=>true,page,
+    async(_req,_channel,send)=>send(200,[]),reg));
+  await new Promise(ok=>srv.listen(0,'127.0.0.1',ok));t.after(()=>srv.close());
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});t.after(()=>browser.close());
+  const p=await browser.newPage({extraHTTPHeaders:{'x-remote-user-id':owner}});
+  p.setDefaultTimeout(15000);const errors=[];p.on('pageerror',err=>errors.push(String(err)));
+  p.on('dialog',d=>d.accept());
+  await p.goto('http://127.0.0.1:'+srv.address().port);
+  const rows=p.locator('#devicesList .row');
+  await p.locator('#policyInfo').filter({hasText:'Подключено: 39'}).waitFor();
+  assert.equal(await rows.count(),25); // 24 cards plus the independent HA policy card.
+  await p.getByRole('button',{name:'Следующая страница подключённых устройств'}).click();
+  assert.equal(await rows.count(),16);
+  await p.getByRole('searchbox',{name:'Поиск подключённых устройств'}).fill('website_38');
+  await rows.filter({hasText:'website_38'}).waitFor();
+  assert.equal(await rows.count(),2);
+
+  await p.locator('#addDevice').click();
+  await p.locator('[name=type]').selectOption('ha_device');
+  await p.locator('#registryFilterStatus').filter({hasText:'Найдено: '+allDevices}).waitFor();
+  const choice=p.locator('#registryDevice');
+  assert.equal(await choice.locator('option').count(),41);
+  await p.getByRole('button',{name:'Следующая страница устройств HA'}).click();
+  assert.equal(await choice.locator('option').nth(1).getAttribute('value'),k(41));
+  await p.getByRole('searchbox',{name:'Поиск по названию'}).fill('Стенд 1042');
+  await choice.selectOption(dev);
+
+  const status=p.locator('#registryStatus'), entitySearch=p.getByRole('searchbox',{name:'Поиск сущности'});
+  await status.filter({hasText:'из '+allEntities+' доступных'}).waitFor();
+  assert.equal(await p.locator('.registry-entity').count(),32);
+  await p.getByRole('button',{name:'Следующая страница сущностей',exact:true}).click();
+  await p.locator('.registry-entity').first().filter({hasText:'Сущность 0033'}).waitFor();
+
+  await p.locator('[name=mode]').selectOption('full');
+  await entitySearch.fill('switch.scale_1050');
+  await p.locator('#allEntities').click();
+  await status.filter({hasText:'Выбрано: 1 из '+allEntities}).waitFor();
+  assert.equal(await p.getByRole('checkbox',{name:'Включить',exact:true}).isChecked(),false);
+  assert.equal(await p.getByRole('checkbox',{name:'Выключить',exact:true}).isChecked(),false);
+  await p.getByRole('checkbox',{name:'Выключить',exact:true}).check();
+  await entitySearch.clear();
+  await p.locator('#allEntities').click();
+  await status.filter({hasText:'Выбрано: '+allEntities+' из '+allEntities}).waitFor();
+  await status.filter({hasText:'Список будет проверен по частям'}).waitFor();
+  assert.equal(await p.locator('.registry-entity').count(),32);
+  assert.equal(await p.getByRole('checkbox',{name:'Включить',exact:true}).first().isChecked(),false);
+  assert.equal(await p.getByRole('checkbox',{name:'Выключить',exact:true}).first().isChecked(),false);
+  await p.locator('#saveDevice').click();
+  await p.locator('#deviceDialog').waitFor({state:'hidden',timeout:15000});
+  const group=reg.list().rows.at(-1), set=group.members.find(m=>m.entity==='switch.scale_1050');
+  assert.equal(group.mode,'full');assert.equal(group.members.length,allEntities);
+  assert.equal(checks.length,2*Math.ceil(allEntities/48));
+  assert.equal(group.members.filter(m=>m.commands.length).length,1);
+  assert.deepEqual(set.commands,['turn_off']);
+  assert.equal(set.room,room.label);
+  assert.equal(reg.visible.size,allEntities);
+  const card=p.locator('#devicesList .row').filter({hasText:'Стенд 1042'});
+  await card.getByText('Выбранные сущности · '+allEntities,{exact:true}).click();
+  await card.getByRole('button',{name:'Проверить состояние',exact:true}).first().waitFor();
+  assert.equal(await card.getByRole('button',{name:'Проверить состояние',exact:true}).count(),32);
+  await card.getByRole('button',{name:'Следующая страница выбранных сущностей'}).click();
+  await card.getByText('switch.scale_0033',{exact:true}).waitFor();
+  assert.deepEqual(errors,[]);
+});

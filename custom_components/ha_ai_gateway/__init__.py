@@ -8,6 +8,7 @@ import logging
 import re
 import ssl
 from uuid import uuid4
+from urllib.parse import urlencode
 from pathlib import Path
 
 import aiohttp
@@ -52,7 +53,17 @@ class GatewayTool(llm.Tool):
         read_only=True, destructive=False, idempotent=True, open_world=True
     )
     name = "ha_ai_gateway__targets"
-    description = "List devices, checks and access modes. direct=true allows named writes. shell=true permits SSH using the current session."
+    description = ("Search configured targets by name, type, room or exact ID. Returns one page; pass "
+                   "next_cursor as cursor with the same filters to continue. Only displayed direct=true "
+                   "allows named writes; shell=true permits SSH using the current session.")
+    parameters = probatio.Schema({
+        probatio.Optional("name", description="Part of the device name or group name"): str,
+        probatio.Optional("type", description="Exact target type, for example native, ssh, https, api"): str,
+        probatio.Optional("room", description="Part of the Home Assistant area name"): str,
+        probatio.Optional("id", description="Exact target ID"): str,
+        probatio.Optional("limit", description="Page size 1–20; default 10"): int,
+        probatio.Optional("cursor", description="Opaque next_cursor from a previous page with the same filters"): str,
+    })
 
     direct = False
 
@@ -72,9 +83,15 @@ class GatewayTool(llm.Tool):
         return await self.admin(hass, context) and self.entry.options.get("full_access") is True
 
     def request(self, args):
-        if args:
+        if not isinstance(args, dict) or set(args) - {"name", "type", "room", "id", "limit", "cursor"}:
             raise ValueError
-        return "GET", "/targets", None
+        for key, value in args.items():
+            if key == "limit":
+                if type(value) is not int or not 1 <= value <= 20:
+                    raise ValueError
+            elif not isinstance(value, str) or not value.strip() or len(value) > 100:
+                raise ValueError
+        return "GET", "/catalog" + ("?" + urlencode(args) if args else ""), None
 
     async def async_call(self, hass, tool_input, llm_context):
         if not _allowed(llm_context, self.user_id):
@@ -96,13 +113,25 @@ class GatewayTool(llm.Tool):
             ) as response:
                 if response.status not in (200, 400, 403, 404, 409, 413, 429, 502):
                     raise ValueError
-                limit = 262144 if path == "/targets" else 65536
-                if not 0 < (response.content_length or 0) <= limit:
+                is_catalog = path == "/catalog" or path.startswith("/catalog?")
+                if is_catalog and response.status == 404:
+                    return llm.ToolResult(data={"error": "catalog_upgrade_required",
+                        "message": "Update the HA AI Gateway app to use paginated search. Known target IDs still work."}, error=True)
+                if not 0 < (response.content_length or 0) <= 65536:
                     raise ValueError
                 data = await response.json()
-                if method == "GET" and isinstance(data, list):
+                if is_catalog and response.status == 200:
+                    if not isinstance(data, dict) or type(data.get("protocol")) is not int or data["protocol"] != 1:
+                        return llm.ToolResult(data={"error": "catalog_upgrade_required",
+                            "message": "Update the HA AI Gateway app and integration together."}, error=True)
+                    rows, cursor = data.get("targets"), data.get("next_cursor")
+                    if (not isinstance(rows, list) or len(rows) > 20 or "next_cursor" not in data
+                            or (cursor is not None and (not isinstance(cursor, str) or
+                                not re.fullmatch(r"[a-f0-9]{20}\.[a-z][a-z0-9_-]{0,39}", cursor)))
+                            or not all(isinstance(t, dict) and isinstance(t.get("id"), str) for t in rows)):
+                        raise ValueError
                     full = await self.full(hass, llm_context)
-                    for target in data:
+                    for target in rows:
                         enabled = bool(full and self.full_key)
                         base = target.get("base_mode", target.get("mode"))
                         target["direct"] = enabled and base in ("direct", "full")
@@ -110,8 +139,8 @@ class GatewayTool(llm.Tool):
                         if not target["shell"]:
                             target.pop("session", None)
                             target["mode"] = base
-                    data = {"targets": data, "full_access": full,
-                            "direct_execution": any(t["direct"] or t["shell"] for t in data)}
+                    data = {"targets": rows, "next_cursor": cursor, "full_access": full,
+                            "direct_execution": any(t["direct"] or t["shell"] for t in rows)}
                 if not isinstance(data, dict):
                     raise ValueError
                 return llm.ToolResult(data=data, error=response.status != 200)

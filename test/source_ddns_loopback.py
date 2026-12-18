@@ -162,7 +162,7 @@ KbdInteractiveAuthentication no
         _,stage=self.https("client","stage")
         self.assertEqual(stage["state"],"candidate")
         expected={"diagnostic":{"error":"SSH_DDNS_PROTOCOL"},"named":{"error":"SSH_DDNS_PROTOCOL"},
-                  "shell":{"value":{"state":"failed","error":"SSH_DDNS_PROTOCOL"}}}
+                  "shell":{"value":{"state":"unknown","error":"VERIFY_MANUALLY"}}}
         self.assertEqual(self.ordinary(),expected)
         # Reproduce only the old protocol's legitimate reply shape on loopback.
         # The result defense must hold even if a second worker did not load a DDNS card.
@@ -174,6 +174,26 @@ KbdInteractiveAuthentication no
         self.policy.upgrade()
         self.assertEqual(self.policy.state()["current"],"127.0.0.2")
         self.assertNotIn("f"*64,json.dumps(expected))
+
+    def test_normal_ssh_over_ipv4_preserves_exit_84_and_redacts_a_damaged_receipt(self):
+        self.assertEqual(self.gw("sync")["state"],"rotated")
+        (self.d/"known_hosts").write_text(f"[localhost]:{self.sshport} "+(self.d/"server.key.pub").read_text())
+        js="""import {runSSH} from './ai_gateway/ssh.mjs';
+        import {runCommand} from './ai_gateway/session.mjs';
+        const [dir,port,user]=process.argv.slice(1);
+        const t={id:'lab',ssh:{host:'localhost',user,port:Number(port),actions:['cpu']},keyDir:dir,shared:true,
+          sourceDdns:{mode:'manual',source:'origin.example.org',port:8447}};
+        const run=text=>runCommand(t,dir+'/lab.key',text,new AbortController().signal,2000);
+        const d=await runSSH(t,'cpu',{dir});
+        const r=await run("printf 'normal stdout'; printf 'normal stderr' >&2; exit 84");
+        const u=await run("printf 'fixture result; %s' 'haig-proof-v2-"+'e'.repeat(64)+"'");
+        console.log(JSON.stringify({d,r,u}));
+        """
+        r=json.loads(run("node","--input-type=module","-e",js,self.d,self.sshport,self.user,cwd=HERE).stdout)
+        self.assertEqual(r["d"]["issues"],[])
+        self.assertEqual(r["r"],{"state":"failed","exit":84,"stdout":"normal stdout","stderr":"normal stderr"})
+        self.assertEqual(r["u"],{"state":"unknown","error":"VERIFY_MANUALLY"})
+        self.assertNotIn("haig-proof",json.dumps(r))
 
     def test_real_failed_hostkey_and_ttl_expiry(self):
         # Bad SSH host key: candidate must never commit even with a valid helper cert.

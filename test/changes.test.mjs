@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { changes } from '../ai_gateway/changes.mjs';
 import { parseConfig } from '../ai_gateway/gateway.mjs';
-import { connectionArgs } from '../ai_gateway/ssh.mjs';
+import { connectionArgs,sshProofResponse } from '../ai_gateway/ssh.mjs';
 
 const owner='1'.repeat(32);
 const fullKey='b'.repeat(64);
@@ -120,6 +120,17 @@ test('stale preview and uncertain completion do not retry',async()=>{
     assert.equal(calls.length,1);
   }
 });
+test('a damaged execution receipt leaves the write unknown and cannot execute again',async()=>{
+  const {api,calls,logs}=fixture(async()=>{throw sshProofResponse()});
+  const j=await api('',post);
+  const route='/'+j.request;
+  const r=await api(route+'/approve',undefined,'ingress',owner);
+  assert.equal(r.state,'unknown');assert.equal(r.error,'VERIFY_MANUALLY');
+  assert.equal((await api(route+'/approve',undefined,'ingress',owner)).code,409);
+  assert.equal((await api(route,undefined,'agent',null,'GET')).error,'VERIFY_MANUALLY');
+  assert.equal(calls.length,1);assert(!JSON.stringify(logs).includes('haig-proof'));
+});
+
 test('no free-form commands, paths, invisible controls or oversized bodies',async()=>{
   const {api}=fixture();
   for(const patch of [{name:'../note'},{kind:'shell'},{command:'whoami'},{text:'a\u202eb'},{text:'x'.repeat(4097)}])

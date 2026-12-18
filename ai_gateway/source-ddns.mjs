@@ -76,7 +76,7 @@ export async function proofSSH(t){
   // candidate key's server-side forced command may complete the private proof protocol.
   const args=connectionArgs(t,t.keyDir,t.id,SOURCE_PROOF_COMMAND,true);
   try{
-    const {stdout,stderr}=await exec('/usr/bin/ssh',['-4',...args],{env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
+    const {stdout,stderr}=await exec('/usr/bin/ssh',args,{env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},
       timeout:12000,killSignal:'SIGKILL',maxBuffer:1024});
     need(!stderr.trim(),'SSH_PROOF_FAILED');
     return parseSourceProof(stdout,t.ssh.port);

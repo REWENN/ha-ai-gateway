@@ -6,7 +6,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { existsSync, readFileSync as read } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { parseConfig, catalog, gateway, run, diagnostics } from './gateway.mjs';
+import { parseConfig, catalog, catalogPage, CATALOG_PAGE_MAX, gateway, run, diagnostics } from './gateway.mjs';
 
 export function makeHandler(items, execute, source, allowed, page, requests,registry,link) {
   return async (req,res) => {
@@ -29,13 +29,31 @@ export function makeHandler(items, execute, source, allowed, page, requests,regi
       return res.end(page);
     }
     const restricted=source==='ingress' && registry && !registry.owns(req);
-    if (req.method==='GET' && req.url==='/v1/targets') {
-      const rows=catalog(restricted?registry.legacy:items);
+    const capabilities=rows=>{
       if(source==='mcp' && registry)for(const row of rows){
         const access=registry.shell.info(row.id);
         if(row.mode==='full')row.mode='direct';
         if(access)Object.assign(row,{base_mode:row.mode,mode:'shell',...access});
       }
+      return rows;
+    };
+    if (req.method==='GET' && (req.url==='/v1/catalog'||req.url.startsWith('/v1/catalog?'))) {
+      if(source!=='mcp')return send(404,{error:'not_found'});
+      if(req.url.length>4096)return send(400,{error:'INVALID_CATALOG_FILTER'});
+      try{
+        const page=catalogPage(items,new URL(req.url,'http://localhost').searchParams,registry?.catalogRevision);
+        capabilities(page.targets);
+        if(Buffer.byteLength(JSON.stringify(page))>65536)return send(413,{error:'catalog_page_too_large',message:'Request a smaller limit.'});
+        return send(200,page);
+      }catch(e){return send(400,e.message==='INVALID_CATALOG_CURSOR'?
+        {error:e.message,message:'The catalog or filters changed; start at the first page.'}:
+        {error:'INVALID_CATALOG_FILTER'})}
+    }
+    if (req.method==='GET' && req.url==='/v1/targets') {
+      const upgrade={error:'catalog_upgrade_required',message:'Update the Home Assistant integration to search the paginated catalog. Known target IDs still work.'};
+      if(source==='mcp'&&items.size>CATALOG_PAGE_MAX)return send(409,upgrade);
+      const rows=capabilities(catalog(restricted?registry.legacy:items));
+      if(source==='mcp'&&Buffer.byteLength(JSON.stringify(rows))>65536)return send(409,upgrade);
       return send(200,rows);
     }
     const match = /^\/v1\/check\/([a-z][a-z0-9_-]{0,39})\/([a-z][a-z0-9_]{0,30})$/.exec(req.url);
@@ -64,7 +82,7 @@ export function makeHandler(items, execute, source, allowed, page, requests,regi
   };
 }
 export function mcpHandler(items,ids,execute,log,requests,changeIds=[],registry,link) {
-  const visible = registry?.visible ?? new Map(ids.map(id=>[id,{id,actions:diagnostics(items.get(id)),
+  const visible = registry?.visible ?? new Map(ids.map(id=>[id,{id,label:items.get(id).label,type:items.get(id).type,ssh:items.get(id).ssh,https:items.get(id).https,pilot:items.get(id).pilot,actions:diagnostics(items.get(id)),
     changes:changeIds.includes(id)?items.get(id).changes:undefined}]));
   async function check(id,action) {
     if (!visible.get(id)?.actions.includes(action)) {
@@ -73,8 +91,8 @@ export function mcpHandler(items,ids,execute,log,requests,changeIds=[],registry,
     }
     const unit = action==='service' ? items.get(id).ssh.unit : undefined;
     const {data,...result} = await execute(id,action,'mcp');
-    const uptime = action==='uptime' ? data?.output?.match(/\bup\s+([0-9a-z: ,]+?),\s+\d+ users?\b/)?.[1] : undefined;
-    return {...result,data:{unit,uptime,metrics:data?.metrics,sites:data?.sites,issues:data?.issues}};
+    const uptime = action==='uptime' && result.state!=='error' ? data?.output?.match(/\bup\s+([0-9a-z: ,]+?),\s+\d+ users?\b/)?.[1] : undefined;
+    return {...result,data:{unit,uptime,exit:data?.exit,metrics:data?.metrics,sites:data?.sites,issues:data?.issues}};
   }
   return makeHandler(visible,check,'mcp',r=>r.socket.authorized,null,registry||changeIds.length?requests:null,registry,link);
 }

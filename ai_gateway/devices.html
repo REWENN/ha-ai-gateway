@@ -44,6 +44,8 @@
 <div id="onboard" class="row" hidden><h3>Первое устройство</h3>
 <p>Для первой проверки добавьте объект Home Assistant, например датчик температуры. Скопируйте его ID из HA, сохраните и нажмите «Проверить связь».</p>
 <p class="muted note">По умолчанию разрешено только чтение. В настройках MCP выберите HA AI Gateway. Для первого теста оставьте «Только чтение» включённым.</p></div>
+<div id="savedFilter" hidden><label for="savedSearch">Поиск подключённых устройств</label><input id="savedSearch" type="search" maxlength="80"></div>
+<div class="actions" id="savedPaging"></div>
 <div id="devicesList"></div>
 <details id="audit"><summary>Журнал SSH</summary>
 <p class="muted">Последние 200 событий. Сохраняются команды и результат выполнения без вывода сервера.</p>
@@ -91,10 +93,14 @@
 <p class="muted note" id="registryFilterStatus" aria-live="polite"></p>
 </div>
 <label>Устройство в Home Assistant<select id="registryDevice"></select></label>
+<div class="actions" id="registryDevicePaging"></div>
 <p class="muted note" id="registryStatus" aria-live="polite"></p>
+<div id="registryEntityFilter" hidden><label for="registryEntitySearch">Поиск сущности</label><input type="search" id="registryEntitySearch" maxlength="110"></div>
 <div class="actions"><button type="button" class="small" id="allEntities">Выбрать все</button><button type="button" class="small" id="noEntities">Снять выбор</button><button type="button" class="small" id="refreshRegistry">Обновить список</button></div>
+<div class="actions" id="registryMemberPaging"></div>
+<p class="muted note" id="registrySaveStatus" role="status"></p>
 <div id="registryMembers"></div>
-<small>Отмеченные сущности можно читать. Команды включения и выключения отмечаются отдельно и действуют по выбранному режиму. В режиме «Только чтение» команды не выполняются. Новые сущности автоматически не добавляются.</small>
+<small>«Выбрать все» отмечает поддерживаемые сущности из результатов поиска на всех страницах, но не отмечает команды. Команды отмечаются отдельно. В режиме «Только чтение» они не выполняются. Новые сущности автоматически не добавляются.</small>
 <small>Состояния показаны на момент загрузки. Чтобы их обновить, нажмите «Обновить список».</small></fieldset>
 <label data-show="api">Путь проверки GET<input name="path" required placeholder="/health" maxlength="201"><small>Только адрес для чтения. Проверяются код ответа и TLS. Перенаправления отключены, тело не передаётся.</small></label>
 <div class="cols">
@@ -158,7 +164,7 @@
 const $=id=>document.getElementById(id),dialog=$('deviceDialog'),form=$('deviceForm'),el=k=>form.elements.namedItem(k);
 const modes={read:'Только чтение',approval:'С подтверждением',full:'Без подтверждения',shell:'Полный доступ · SSH'};
 const protocols={native:'HA',ha_device:'Устройство HA',ssh:'SSH',api:'API',https:'HTTPS',pilot:'Пилот'};
-const msg={SOURCE_DDNS_CONFIG:'Проверьте исходящее DDNS-имя, порт помощника и единый вход с ключом шлюза.',INVALID_SELECTION:'Выберите от 1 до 128 поддерживаемых сущностей.',ENTITY_LIMIT:'Слишком много объектов: максимум 256 опубликованных и локальных целей.',REGISTRY_CHANGED:'Реестр или права HA изменились. Обновите список сущностей.',REGISTRY_UNAVAILABLE:'Не удалось получить реестр HA. Проверьте связь с интеграцией.',MASTER_OFF:'Включите общий переключатель в интеграции и дождитесь связи с HA.',DENIED:'Сеанс недоступен. Обновите страницу и проверьте права.',HOST_KEY:'Проверьте публичный ключ хоста SSH.',DUPLICATE:'Такой ID или объект уже есть.',LOCKED:'Настроено в файле.',LIMIT:'Лимит в 32 устройства исчерпан.',NEW_ID_REQUIRED:'Для другого типа доступа или сервера создайте отдельную запись.',CREDENTIAL:'Введите токен или пароль для этого адреса.',NO_OPERATIONS:'Укажите хотя бы одну разрешённую операцию.',STALE:'Настройки уже изменились. Закройте окно и обновите страницу.',SAVE_FAILED:'Не удалось сохранить данные или создать ключи.',RESERVED:'Идентификатор занят системой.'};
+const msg={SOURCE_DDNS_CONFIG:'Проверьте исходящее DDNS-имя, порт помощника и единый вход с ключом шлюза.',INVALID_SELECTION:'Выберите хотя бы одну поддерживаемую сущность.',GROUP_SAVE_BUSY:'Дождитесь сохранения, запущенного в другой вкладке.',GROUP_SAVE_EXPIRED:'Проверка выбора прервалась. Сохраните заново.',GROUP_SAVE_INCOMPLETE:'Список проверен не полностью. Карточка не изменена.',GROUP_SAVE_SIZE:'Выбор превышает безопасный размер сохранения. Сузьте выбор.',PAYLOAD_TOO_LARGE:'Запрос слишком большой. Карточка не изменена.',REGISTRY_CHANGED:'Реестр или права HA изменились. Обновите список сущностей.',REGISTRY_UNAVAILABLE:'Не удалось получить реестр HA. Проверьте связь с интеграцией.',MASTER_OFF:'Включите общий переключатель в интеграции и дождитесь связи с HA.',DENIED:'Сеанс недоступен. Обновите страницу и проверьте права.',HOST_KEY:'Проверьте публичный ключ хоста SSH.',DUPLICATE:'Такой ID или объект уже есть.',LOCKED:'Настроено в файле.',NEW_ID_REQUIRED:'Для другого типа доступа или сервера создайте отдельную запись.',CREDENTIAL:'Введите токен или пароль для этого адреса.',NO_OPERATIONS:'Укажите хотя бы одну разрешённую операцию.',STALE:'Настройки уже изменились. Закройте окно и обновите страницу.',SAVE_FAILED:'Не удалось сохранить данные или создать ключи.',RESERVED:'Идентификатор занят системой.'};
 let db,editing,home=false,legacy=false;
 const split=value=>value.trim().split(/[,\s]+/).filter(Boolean);
 const named=(root,k)=>Array.from($(root).querySelectorAll('input:checked')).filter(i=>i.name===k).map(i=>i.value);
@@ -173,9 +179,32 @@ function choice(box,name,value,title,checked){
   field.append(' '+title);
 }
 let registrySeq=0, registryReady=false, memberRows=[], selection=new Map(), deviceRows=[];
-let registryDraft={device:'',members:[]}, registryNotice='', automatic={};
+let registryDraft={device:'',members:[]}, registryNotice='', automatic={}, devicePage=0, memberPage=0, savedPage=0;
+let groupSaving=false;
 const rd=$('registryDevice'), registryStatus=$('registryStatus'), area=$('registryArea'), search=$('registrySearch');
+const entitySearch=$('registryEntitySearch'), savedSearch=$('savedSearch');
 const nameKey=s=>s.normalize('NFC').toLocaleLowerCase('ru').replaceAll('ё','е');
+function pageSlice(rows,page,size){
+  const count=rows.length,pages=Math.max(1,Math.ceil(count/size));
+  page=Math.max(0,Math.min(page,pages-1));
+  const start=page*size,end=Math.min(start+size,count);
+  return {rows:rows.slice(start,end),start,end,count,page,pages};
+}
+function pageControls(box,view,of,go){
+  box.replaceChildren();box.hidden=view.pages===1;
+  if(box.hidden)return;
+  for(const [delta,text] of [[-1,'Назад'],[1,'Дальше']]){
+    const b=make(box,'button',text,'small');b.type='button';
+    b.setAttribute('aria-label',(delta<0?'Предыдущая страница ':'Следующая страница ')+of);
+    b.disabled=view.page+delta<0||view.page+delta>=view.pages;
+    b.onclick=()=>go(view.page+delta);
+  }
+  make(box,'span',(view.start+1)+'–'+view.end+' из '+view.count,'muted');
+}
+function filteredMembers(){
+  const q=nameKey(entitySearch.value.trim());
+  return q?memberRows.filter(r=>nameKey(r.label+' '+r.entity).includes(q)):memberRows;
+}
 async function pages(device,seq){
   let after='',rows=[];
   do{
@@ -184,6 +213,7 @@ async function pages(device,seq){
     if(seq!==registrySeq)return null;
     if(!r.ok||!Array.isArray(part.rows))throw Error(msg.REGISTRY_UNAVAILABLE);
     rows.push(...part.rows);
+    if(part.next)registryStatus.textContent='Загружено: '+rows.length+' '+(device?'сущностей':'устройств')+'…';
     if(part.next && (!/^[a-f0-9]{32}$/.test(part.next)||part.next<=after))throw Error(msg.REGISTRY_UNAVAILABLE);
     after=part.next;
   }while(after);
@@ -202,6 +232,8 @@ function filterDevices(wanted=rd.value){
   const matches=d=>nameKey(d.label).includes(q)&&(!room ||
     (room==='unassigned'?d.unassigned??!d.rooms?.length:d.rooms?.some(r=>'room:'+r.key===room)));
   const filtered=deviceRows.filter(matches), selected=deviceRows.find(d=>d.key===wanted);
+  const view=pageSlice(filtered,devicePage,40);devicePage=view.page;
+  pageControls($('registryDevicePaging'),view,'устройств HA',p=>{devicePage=p;filterDevices()});
   rd.replaceChildren(new Option('Выберите устройство',''));
   const showOption=(d,suffix='')=>{
     const names=(d.rooms||[]).slice(0,2).map(r=>r.label);
@@ -209,8 +241,8 @@ function filterDevices(wanted=rd.value){
     if(!names.length)names.push('Без комнаты');
     rd.add(new Option([d.label+suffix,...names,d.key.slice(-6)].join(' · '),d.key));
   };
-  if(selected&&!matches(selected))showOption(selected,' (выбрано, вне фильтра)');
-  for(const d of filtered)showOption(d);
+  if(selected&&!view.rows.includes(selected))showOption(selected,matches(selected)?' (выбрано)':' (выбрано, вне фильтра)');
+  for(const d of view.rows)showOption(d);
   rd.value=selected?.key||'';
   rd.disabled=!!editing||!filtered.length&&!selected;
   $('registryFilterStatus').textContent=filtered.length?'Найдено: '+filtered.length:
@@ -228,10 +260,13 @@ function stateLabel(row){
 function selectMember(row){selection.set(row.key,{key:row.key,entity:row.entity,commands:[]})}
 function drawMembers(focus){
   const box=$('registryMembers');box.replaceChildren();
-  $('allEntities').disabled=!registryReady||!memberRows.some(r=>r.supported);
+  const filtered=filteredMembers(), view=pageSlice(filtered,memberPage,32);memberPage=view.page;
+  pageControls($('registryMemberPaging'),view,'сущностей',p=>{memberPage=p;drawMembers()});
+  $('registryEntityFilter').hidden=!registryReady||!memberRows.length;
+  $('allEntities').disabled=!registryReady||!filtered.some(r=>r.supported);
   $('noEntities').disabled=!selection.size;
   const read=el('mode').value==='read';
-  for(const row of memberRows){
+  for(const row of view.rows){
     const sel=selection.get(row.key), line=make(box,'div','','note registry-entity');
     const label=make(line,'label',''),input=make(label,'input','');
     input.type='checkbox';input.checked=!!sel;input.disabled=!row.supported;
@@ -250,7 +285,11 @@ function drawMembers(focus){
       }
     }
   }
-  if(registryReady)registryStatus.textContent='Выбрано: '+selection.size+' из '+memberRows.filter(x=>x.supported).length+' доступных.'+registryNotice;
+  if(registryReady){
+    const found=entitySearch.value.trim()?' Найдено по поиску: '+filtered.length+'.':'';
+    const bulk=selection.size>48?' Список будет проверен по частям. До завершения доступ не изменится.':'';
+    registryStatus.textContent='Выбрано: '+selection.size+' из '+memberRows.filter(x=>x.supported).length+' доступных.'+found+bulk+registryNotice;
+  }
 }
 async function loadMembers(saved=[]){
   const seq=++registrySeq,id=rd.value;
@@ -276,7 +315,7 @@ async function loadDevices(wanted='',saved=[]){
   const seq=++registrySeq;registryDraft={device:wanted,members:saved};
   registryReady=false;registryNotice='';selection=new Map();memberRows=[];deviceRows=[];drawMembers();
   registryStatus.textContent='Загрузка реестра HA…';rd.replaceChildren(new Option('Выберите устройство',''));
-  rd.disabled=true;area.disabled=true;search.disabled=true;
+  rd.disabled=true;area.disabled=true;search.disabled=true;$('registryDevicePaging').hidden=true;
   $('registryFilters').hidden=!!editing;$('registryFilterStatus').textContent='';
   try{
     const rows=await pages('',seq);if(!rows)return;
@@ -286,9 +325,10 @@ async function loadDevices(wanted='',saved=[]){
     await loadMembers(saved);
   }catch{if(seq===registrySeq)registryStatus.textContent=msg.REGISTRY_UNAVAILABLE}
 }
-search.oninput=()=>filterDevices();
-search.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()};
-area.onchange=e=>{e.stopPropagation();filterDevices()};
+search.oninput=()=>{devicePage=0;filterDevices()};
+entitySearch.oninput=()=>{memberPage=0;drawMembers()};
+for(const field of [search,entitySearch])field.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()};
+area.onchange=e=>{e.stopPropagation();devicePage=0;filterDevices()};
 rd.onchange=e=>{
   e.stopPropagation();
   const d=deviceRows.find(d=>d.key===rd.value);
@@ -298,9 +338,9 @@ rd.onchange=e=>{
     for(const k of ['id','label'])if(!el(k).value||el(k).value===automatic[k])el(k).value=next[k];
     automatic=next;
   }
-  loadMembers();
+  memberPage=0;entitySearch.value='';loadMembers();
 };
-$('allEntities').onclick=()=>{for(const r of memberRows)if(r.supported&&!selection.has(r.key))selectMember(r);drawMembers()};
+$('allEntities').onclick=()=>{for(const r of filteredMembers())if(r.supported&&!selection.has(r.key))selectMember(r);drawMembers()};
 $('noEntities').onclick=()=>{selection.clear();drawMembers()};
 $('refreshRegistry').onclick=()=>loadDevices(registryReady?rd.value:registryDraft.device,
   registryReady?[...selection.values()]:registryDraft.members);
@@ -410,13 +450,14 @@ function open(d,isHome=false){
   for(const k of ['commands','files'])for(const n of d?.policy?.[k]||[])
     choice('legacyOps','allow_'+k,n,(k==='files'?'Файл · ':'Команда · ')+n,d[k].includes(n));
   ++registrySeq;registryReady=false;selection.clear();memberRows=[];automatic={};
-  search.value='';area.replaceChildren(new Option('Все комнаты',''));
+  devicePage=0;memberPage=0;search.value='';entitySearch.value='';area.replaceChildren(new Option('Все комнаты',''));
+  $('registrySaveStatus').textContent='';
   renderFields();dialog.showModal();
   if(d?.type==='ha_device')loadDevices(d.device,d.members);
 }
 async function request(data){
   const r=await fetch('./v1/devices',data?{method:'POST',headers:{'X-Gateway-Request':'1','Content-Type':'application/json'},body:JSON.stringify(data)}:{cache:'no-store'});
-  const j=await r.json();if(!r.ok)throw Error(msg[j.error]||'Проверьте ID, адрес, права и разрешённые операции.');
+  const j=await r.json();if(!r.ok)throw Object.assign(Error(msg[j.error]||'Проверьте ID, адрес, права и разрешённые операции.'),{reason:j.error});
   return j;
 }
 async function save(data){
@@ -425,8 +466,39 @@ async function save(data){
   catch(e){$('deviceError').textContent=e.message}
   finally{$('removeDevice').disabled=false;$('saveDevice').disabled=false}
 }
+async function saveGroup(data){
+  const {members,op,...fields}=data, rev=db.rev, status=$('registrySaveStatus');
+  let draft,committing=false;
+  groupSaving=true;
+  for(const field of [$('baseFields'),el('mode'),$('closeDevice'),$('saveDevice'),$('removeDevice')])field.disabled=true;
+  $('deviceError').textContent='';status.textContent='Проверяю сущности: 0 из '+members.length+'…';
+  try{
+    const begin=await request({...fields,op:'group-begin',change:op,rev,count:members.length});
+    if(typeof begin.draft!=='string'||!Number.isSafeInteger(begin.batch)||begin.batch<1||begin.batch>128)
+      throw Error(msg.GROUP_SAVE_INCOMPLETE);
+    draft=begin.draft;
+    for(let offset=0;offset<members.length;offset+=begin.batch){
+      const part=members.slice(offset,offset+begin.batch);
+      const ack=await request({op:'group-part',draft,rev,offset,members:part});
+      if(ack.received!==offset+part.length)throw Error(msg.GROUP_SAVE_INCOMPLETE);
+      status.textContent='Проверено '+ack.received+' из '+members.length+'…';
+    }
+    status.textContent='Перепроверяю права в HA и сохраняю карточку…';
+    committing=true;db=await request({op:'group-commit',draft,rev});
+    dialog.close();paint(data.id);loadQueue();
+  }catch(e){
+    $('deviceError').textContent=committing&&!e.reason?
+      'Не удалось подтвердить сохранение. Закройте окно и обновите список устройств.':e.message;
+    if(draft)try{await request({op:'group-abort',draft,rev})}catch{}
+  }finally{
+    groupSaving=false;status.textContent='';
+    for(const field of [el('mode'),$('closeDevice'),$('saveDevice'),$('removeDevice')])field.disabled=false;
+    renderFields();
+  }
+}
 form.onsubmit=e=>{
   e.preventDefault();
+  if(groupSaving)return;
   const v=k=>el(k).value.trim(),mode=v('mode'),type=v('type');
   if(mode==='shell'){
     if(editing.shared)return save({op:'unlock',id:editing.id,auth:'shared',confirm:el('agree').checked,minutes:Number(v('minutes'))});
@@ -457,7 +529,7 @@ form.onsubmit=e=>{
     if(!registryReady||!selection.size){$('deviceError').textContent=msg.INVALID_SELECTION;return}
     const members=[...selection.values()];
     if(editing?.members.some(m=>!selection.has(m.key))&&!confirm('Убрать доступ к неотмеченным сущностям этого устройства?'))return;
-    return save({...data,device:rd.value,members,explicitCommands:true,actions:['state']});
+    return saveGroup({...data,device:rd.value,members,explicitCommands:true,actions:['state']});
   }
   if(type==='native'){
     data.entity=v('entity');data.actions=['state'];
@@ -601,7 +673,16 @@ function paint(saved){
   }
   const list=$('devicesList');list.replaceChildren();$('addDevice').hidden=false;
   paintBridgeCompatibility(db.bridge.compatibility);
-  $('policyInfo').textContent='Полный доступ в интеграции · '+(!db.bridge.online?'связь с HA не подтверждена':db.bridge.master?'включён':'выключен')+' · '+db.rows.length+' из 32 устройств';
+  const entities=db.rows.reduce((n,d)=>n+(d.members?.length??(d.type==='native'?1:0)),0);
+  $('policyInfo').textContent='Полный доступ в интеграции · '+(!db.bridge.online?'связь с HA не подтверждена':db.bridge.master?'включён':'выключен')+' · Подключено: '+db.rows.length+' · Сущности HA: '+entities;
+  $('savedFilter').hidden=db.rows.length===0;
+  let listed=db.rows.filter(d=>nameKey([d.label,d.id,d.host,d.entity].filter(Boolean).join(' ')).includes(nameKey(savedSearch.value.trim())));
+  if(saved){
+    if(!listed.some(d=>d.id===saved)){savedSearch.value='';listed=db.rows}
+    const index=listed.findIndex(d=>d.id===saved);if(index>=0)savedPage=Math.floor(index/24);
+  }
+  const view=pageSlice(listed,savedPage,24);savedPage=view.page;
+  pageControls($('savedPaging'),view,'подключённых устройств',p=>{savedPage=p;paint()});
   function card(d,subtitle,isHome=false){
     const row=make(list,'div','','row'),top=make(row,'div','','rowhead'),title=make(top,'div','','title');
     make(title,'strong',d.label);make(title,'small',subtitle);
@@ -613,12 +694,18 @@ function paint(saved){
     if(d.type==='ha_device'){
       const remove=make(buttons,'button','Удалить','small error');remove.onclick=()=>removeDevice(d,remove);
       const group=make(row,'details','');make(group,'summary','Выбранные сущности · '+d.members.length);
-      for(const m of d.members){
-        const line=make(group,'div','','actions');
-        make(line,'span',m.entity);
-        const b=make(line,'button','Проверить состояние','small');
-        b.onclick=()=>check(m.target,'state',b);
+      const memberNavigation=make(group,'div','','actions'),results=make(group,'div','');
+      function draw(page=0){
+        const view=pageSlice(d.members,page,32);
+        pageControls(memberNavigation,view,'выбранных сущностей',draw);results.replaceChildren();
+        for(const m of view.rows){
+          const line=make(results,'div','','actions');
+          make(line,'span',m.entity);
+          const b=make(line,'button','Проверить состояние','small');
+          b.onclick=()=>check(m.target,'state',b);
+        }
       }
+      group.ontoggle=()=>{if(group.open&&!results.childNodes.length)draw()};
       return;
     }
     if(d.type==='ssh'&&d.shared&&d.auth==='generated'&&d.publicKey&&d.user!=='root'&&d.user!=='nobody'){
@@ -684,10 +771,13 @@ function paint(saved){
     }
   }
   card({label:'Home Assistant',mode:db.home},'Встроенное подключение · администрирование',true);
-  for(const d of db.rows)card(d,[protocols[d.type],d.type==='ssh'?(d.shared?'Единый вход · '+d.user:'Раздельный вход'):null,d.auth==='password'?'Пароль':null,d.id,d.entity||d.host,d.published?'MCP':'Без MCP'].filter(Boolean).join(' · '));
+  if(!view.count&&db.rows.length)make(list,'p','Подключённые устройства не найдены.','muted note');
+  for(const d of view.rows)card(d,[protocols[d.type],d.type==='ssh'?(d.shared?'Единый вход · '+d.user:'Раздельный вход'):null,d.auth==='password'?'Пароль':null,d.id,d.entity||d.host,d.published?'MCP':'Без MCP'].filter(Boolean).join(' · '));
 }
+savedSearch.oninput=()=>{savedPage=0;paint()};
 $('addDevice').onclick=()=>open(null);
 $('closeDevice').onclick=()=>dialog.close();
+dialog.oncancel=e=>{if(groupSaving)e.preventDefault()};
 dialog.onclose=()=>{++registrySeq;el('secret').value=el('shellPassword').value='';if(db.rows.some(d=>d.access))paint()};
 async function removeDevice(d,button){
   const detail=d.managed?'Шлюз удалит сохранённые реквизиты и созданные для устройства ключи.':'Запись из targets.json будет исключена из шлюза и после перезапуска. Исходный файл останется на месте.';

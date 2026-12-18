@@ -1,5 +1,5 @@
 import {configuration as sourceConfig,manager as sourceManager} from './source-ddns.mjs';
-import {expandGroup,memberId,normalizedGroup} from './ha-device.mjs';
+import {expandGroup,memberId,normalizedGroup,registryId,roomLabel} from './ha-device.mjs';
 import {validPassword} from './ssh.mjs';
 import {sessions} from './session.mjs';
 import {execFileSync} from 'node:child_process';
@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {parseConfig,diagnostics} from './gateway.mjs';
 
 const validId = x=>typeof x==='string' && /^[a-z][a-z0-9_-]{0,39}$/.test(x);
+const OWNER_BODY=65536, GROUP_BATCH=48, GROUP_DRAFT_BYTES=8*1024*1024, GROUP_IDLE_MS=90000;
 function requireValue(ok,code='INVALID_DEVICE'){
   if(!ok)throw Object.assign(Error(code),{reason:code});
 }
@@ -105,7 +106,7 @@ function toTarget(d,root,owner){
 // In a legacy read card they are not evidence of an explicit grant. Leave active
 // legacy grants intact; the renewed picker can mark independent choices explicitly.
 function savedGroupMembers(d){
-  const members=normalizedGroup(d);
+  const members=normalizedGroup(d,true);
   return d.mode==='read'&&d.explicitCommands!==true
     ?members.map(m=>({...m,commands:[]})):members;
 }
@@ -119,7 +120,7 @@ function proposedGroupMembers(input,old){
     return {...m,commands:saved?.entity===m.entity?m.commands.filter(c=>saved.commands.includes(c)):[]};
   });
 }
-function normalize(input,old){
+function normalize(input,old,rooms){
   const d={};
   for(const k of ['id','label','type','mode','host','port','user','auth','unit','hostKey','path','entity','files','commands','actions']){
     if(input[k]!==undefined)d[k]=input[k];
@@ -129,7 +130,14 @@ function normalize(input,old){
   if(d.type==='ha_device'){
     d.device=input.device;
     d.explicitCommands=true;
-    d.members=proposedGroupMembers({...d,members:input.members,explicitCommands:input.explicitCommands},old);
+    const previous=new Map(old?.type==='ha_device'&&old.device===d.device?savedGroupMembers(old).map(m=>[m.key,m]):[]);
+    d.members=proposedGroupMembers({...d,members:input.members,explicitCommands:input.explicitCommands},old).map(m=>{
+      // Only verified entries supply room names. A v1 worker without room metadata
+      // does not erase the last verified room for the same immutable association.
+      const prior=previous.get(m.key);
+      const room=rooms?.has(m.key)?rooms.get(m.key):prior?.entity===m.entity?prior.room:undefined;
+      return {...m,...(room?{room}:{})};
+    });
   }
   if(d.type==='ssh'){
     requireValue(input.shared===undefined || typeof input.shared==='boolean');
@@ -157,7 +165,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
   const visible=new Map(), changeIds=[],legacy=new Map();
   let db=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{version:1,rows:[],overrides:[],home:'read',rev:randomUUID()};
   db.rev=randomUUID(); // Reject forms left open across restarts.
-  let homeRevision=randomUUID();
+  let homeRevision=randomUUID(), draft;
   const shell=sessions(root,items,visible,bridgeStatus,log,undefined,undefined,sourceDDNS.guard);
   const binding=t=>JSON.stringify([t.ssh.host,t.ssh.port,t.ssh.user,t.keyDir]);
   function getSlot(t){
@@ -166,12 +174,13 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
   }
   function compile(data){
     requireValue(data.version===1 && ['read','approval','full'].includes(data.home));
-    const map=new Map(),ids=new Set(raw.mcp_targets||[]);
+    const map=new Map(),ids=new Set(raw.mcp_targets||[]),overrides=new Map(data.overrides.map(r=>[r.id,r]));
+    const editable=new Set(raw.mcp_changes||[]);
     for(const [id,t] of original){
-      const o=data.overrides.find(r=>r.id===id);
+      const o=overrides.get(id);
       // File configuration is read-only. A tombstone removes it from all runtime channels.
       if(o?.removed){ids.delete(id);continue}
-      const mayChange=raw.mcp_changes?.includes(id) || (!raw.mcp_targets?.includes(id) && t.changes);
+      const mayChange=editable.has(id) || (!ids.has(id) && t.changes);
       const mode=o?.mode??(mayChange?'approval':'read');
       requireValue(['read','approval','full'].includes(mode) && (mode==='read'||mayChange));
       const actions=o? t.actions.filter(a=>o.actions.includes(a)):t.actions;
@@ -194,7 +203,6 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       requireValue(!reserved.has(d.id),'DUPLICATE');
       reserved.add(d.id);
     }
-    requireValue(map.size+data.rows.length<=32,'LIMIT');
     for(const d of data.rows){
       let targets;
       if(d.type==='ha_device'){
@@ -209,19 +217,20 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
         map.set(t.id,t);ids.add(t.id);
       }
     }
-    requireValue(map.size<=256,'ENTITY_LIMIT');
     return {map,ids};
   }
   function apply(data,{map,ids}){
     db=data;
     items.clear(); visible.clear(); legacy.clear(); changeIds.length=0;
+    const optedIn=new Set(raw.mcp_changes||[]);
     for(const [id,t] of map){
       items.set(id,t);
       if(original.has(id))legacy.set(id,t);
       if(!ids.has(id))continue;
       const actions=diagnostics(t).filter(a=>t.actions.includes(a));
-      const exposed={id,label:t.label,type:t.type,actions,mode:t.mode,...(t.group?{group:t.group}: {})};
-      if(t.changes && (t.managed || raw.mcp_changes?.includes(id))){
+      const exposed={id,label:t.label,type:t.type,actions,mode:t.mode,
+        ...(t.group?{group:t.group,group_label:t.group_label}: {}),...(t.room?{room:t.room}:{})};
+      if(t.changes && (t.managed || optedIn.has(id))){
         changeIds.push(id);
         exposed.changes={files:t.changes.files,commands:t.mode==='read'?[]:t.changes.commands};
       }
@@ -230,8 +239,9 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
   }
   apply(db,compile(db));
   function list(){
+    const rowsById=new Map(db.rows.map(d=>[d.id,d])), editable=new Set(raw.mcp_changes||[]);
     const rows=[...items.values()].filter(t=>!t.group).map(t=>{
-      const d=db.rows.find(x=>x.id===t.id);
+      const d=rowsById.get(t.id);
       if(d){
         const {secret,keyId,...out}=d;
         if(keyId)for(const [field,suffix] of [['publicKey','.key.pub'],['opsPublicKey','.ops.key.pub']]){
@@ -244,7 +254,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       const base=original.get(t.id);
       return {id:t.id,label:t.label,type:t.type,mode:t.mode,host:t.ssh?.host??t.https?.[0]??t.pilot,
         port:t.ssh?.port,user:t.ssh?.user,actions:t.actions,files:t.changes?.files||[],commands:t.changes?.commands||[],
-        available:base.actions,policy:base.changes,published:visible.has(t.id),mayChange:Boolean(raw.mcp_changes?.includes(t.id))};
+        available:base.actions,policy:base.changes,published:visible.has(t.id),mayChange:editable.has(t.id)};
     });
     for(const d of db.rows.filter(r=>r.type==='ha_device'))rows.push({...d,managed:true,published:true,
       members:savedGroupMembers(d).map(m=>({...m,target:memberId(d.id,m.key)}))});
@@ -261,7 +271,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     }
     return {rows,home:db.home,rev:db.rev,bridge:bridgeStatus(),history:shell.history};
   }
-  function update(input){
+  function update(input,rooms){
     requireValue(input && input.rev===db.rev,'STALE');
     const data=structuredClone(db), {op,id}=input;
     const idx=data.rows.findIndex(t=>t.id===id),old=data.rows[idx];
@@ -326,7 +336,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
         commands:names(input.commands),files:names(input.files),rev:randomUUID()});
     }else{
       requireValue(op==='add'?idx===-1&&!items.has(id):op==='edit' && idx!==-1,'DUPLICATE');
-      row=normalize(input,old);
+      row=normalize(input,old,rooms);
       if(old){
         requireValue(old.type===row.type && (row.type!=='ha_device'||old.device===row.device),'NEW_ID_REQUIRED');
         if(row.type==='ssh' && old.auth!==row.auth)
@@ -370,16 +380,117 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       return send(200,{rows:result.rows,next:result.next??null});
     }catch(e){send(e.reason?400:503,{error:e.reason||'REGISTRY_UNAVAILABLE'})}
   }
+  function endDraft(tx){
+    if(draft!==tx)return;
+    clearTimeout(tx.timer);draft=undefined;
+  }
+  function keepDraft(tx){
+    clearTimeout(tx.timer);
+    tx.timer=setTimeout(()=>endDraft(tx),GROUP_IDLE_MS);
+    tx.timer.unref?.();
+  }
+  function groupBegin(input){
+    requireValue(input.rev===db.rev,'STALE');
+    if(draft && draft.proposal.rev!==db.rev)endDraft(draft);
+    requireValue(!draft,'GROUP_SAVE_BUSY');
+    const {change,id,label,mode,device,count}=input;
+    requireValue(validId(id)&&id!=='homeassistant'&&typeof label==='string'&&label.trim()&&label.length<=64&&
+      !/[\p{C}]/u.test(label)&&['read','approval','full'].includes(mode)&&registryId(device)&&
+      Number.isSafeInteger(count)&&count>0,'INVALID_SELECTION');
+    const old=db.rows.find(r=>r.id===id);
+    requireValue(change==='add'?!old&&!items.has(id)&&!original.has(id)&&
+      !db.rows.some(r=>r.type==='ha_device'&&r.device===device):
+      change==='edit'&&old?.type==='ha_device'&&old.device===device,'DUPLICATE');
+    const proposal={op:change,id,label,mode,type:'ha_device',device,rev:input.rev,
+      explicitCommands:input.explicitCommands===true,actions:['state'],files:[],commands:[]};
+    draft={id:randomUUID(),proposal,old,count,members:[],keys:new Set(),entities:new Set(),bytes:0};
+    keepDraft(draft);
+    return {draft:draft.id,batch:GROUP_BATCH,total:count};
+  }
+  function getDraft(input){
+    requireValue(draft && input.draft===draft.id,'GROUP_SAVE_EXPIRED');
+    requireValue(input.rev===db.rev && draft.proposal.rev===db.rev,'STALE');
+    requireValue(!draft.busy,'GROUP_SAVE_BUSY');
+    return draft;
+  }
+  async function verifiedRooms(input,members,includeRoom=true){
+    let result;
+    try{result=await discover({view:'verify',device:input.device,
+      ...(includeRoom?{include_room:true}:{}),
+      members:members.map(m=>({key:m.key,entity:m.entity,control:input.mode!=='read'&&m.commands.length>0}))})}
+    catch{throw Object.assign(Error('REGISTRY_UNAVAILABLE'),{reason:'REGISTRY_UNAVAILABLE'})}
+    requireValue(result?.ok,'REGISTRY_CHANGED');
+    if(!includeRoom||result.rows===undefined)return new Map(); // earlier worker used {ok:true}
+    requireValue(Array.isArray(result.rows)&&result.rows.length===members.length,'REGISTRY_CHANGED');
+    const expected=new Map(members.map(m=>[m.key,m.entity])), out=new Map();
+    for(const row of result.rows){
+      requireValue(row&&expected.get(row.key)===row.entity&&expected.has(row.key)&&!out.has(row.key)&&
+        (row.room===null||typeof row.room==='string'),'REGISTRY_CHANGED');
+      out.set(row.key,roomLabel(row.room));
+    }
+    return out;
+  }
+  async function groupPart(input){
+    const tx=getDraft(input);
+    requireValue(input.offset===tx.members.length&&Array.isArray(input.members)&&input.members.length>0&&
+      input.members.length<=GROUP_BATCH&&tx.members.length+input.members.length<=tx.count,'GROUP_SAVE_INCOMPLETE');
+    const members=proposedGroupMembers({...tx.proposal,members:input.members},tx.old);
+    for(const m of members)requireValue(!tx.keys.has(m.key)&&!tx.entities.has(m.entity),'DUPLICATE');
+    const bytes=Buffer.byteLength(JSON.stringify(members), 'utf8')+members.length;
+    requireValue(tx.bytes+bytes<=GROUP_DRAFT_BYTES,'GROUP_SAVE_SIZE');
+    tx.busy=true;
+    try{
+      await verifiedRooms(tx.proposal,members,false);
+      requireValue(draft===tx,'GROUP_SAVE_EXPIRED');
+      requireValue(tx.proposal.rev===db.rev,'STALE');
+      for(const m of members){tx.keys.add(m.key);tx.entities.add(m.entity);tx.members.push(m)}
+      tx.bytes+=bytes;
+      keepDraft(tx);
+      return {received:tx.members.length,total:tx.count};
+    }finally{tx.busy=false}
+  }
+  async function groupCommit(input){
+    const tx=getDraft(input);
+    requireValue(tx.members.length===tx.count,'GROUP_SAVE_INCOMPLETE');
+    tx.busy=true;
+    try{
+      // The form may have spent time uploading after validating its first part.
+      // Re-read permissions and area metadata now; no partial runtime publication.
+      const rooms=new Map();let total=tx.bytes;
+      for(let i=0;i<tx.members.length;i+=GROUP_BATCH){
+        const checked=await verifiedRooms(tx.proposal,tx.members.slice(i,i+GROUP_BATCH));
+        requireValue(draft===tx,'GROUP_SAVE_EXPIRED');
+        requireValue(tx.proposal.rev===db.rev,'STALE');
+        total+=Buffer.byteLength(JSON.stringify([...checked]),'utf8');
+        requireValue(total<=GROUP_DRAFT_BYTES,'GROUP_SAVE_SIZE');
+        for(const [key,value] of checked)rooms.set(key,value);
+        keepDraft(tx);
+      }
+      return update({...tx.proposal,members:tx.members},rooms);
+    }finally{endDraft(tx)}
+  }
   async function handler(req,send){
     if(!owns(req))return send(403,{error:'OWNER_ONLY'});
     try{
       if(req.method==='GET')return send(200,list());
-      requireValue(req.method==='POST' && req.headers['x-gateway-request']==='1'
-        && !req.headers['transfer-encoding'] && Number(req.headers['content-length'])<=65536);
-      let body='';
+      requireValue(req.method==='POST' && req.headers['x-gateway-request']==='1' && !req.headers['transfer-encoding']);
+      const length=Number(req.headers['content-length']);
+      requireValue(Number.isSafeInteger(length)&&length>0&&length<=OWNER_BODY,'PAYLOAD_TOO_LARGE');
+      let body='', bytes=0;
       req.setEncoding('utf8');
-      for await(const piece of req)body+=piece;
+      for await(const piece of req){
+        bytes+=Buffer.byteLength(piece,'utf8');
+        requireValue(bytes<=OWNER_BODY,'PAYLOAD_TOO_LARGE');
+        body+=piece;
+      }
       const input=JSON.parse(body);
+      if(input?.op==='group-begin')return send(200,groupBegin(input));
+      if(input?.op==='group-part')return send(200,await groupPart(input));
+      if(input?.op==='group-commit')return send(200,await groupCommit(input));
+      if(input?.op==='group-abort'){
+        if(draft&&input.draft===draft.id)endDraft(draft);
+        return send(200,{aborted:true});
+      }
       if(input?.op==='source-preview'){
         requireValue(input.rev===db.rev,'STALE');
         requireValue(Buffer.byteLength(body)<=2048 && typeof input.id==='string' && input.sourceDdns?.mode==='manual','SOURCE_DDNS_CONFIG');
@@ -397,15 +508,18 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       }
       if(input?.type==='ha_device' && ['add','edit'].includes(input.op)){
         requireValue(input.rev===db.rev,'STALE');
-        const members=proposedGroupMembers(input,db.rows.find(row=>row.id===input.id));
-        let result;
-        try{result=await discover({view:'verify',device:input.device,
-          members:members.map(m=>({key:m.key,entity:m.entity,control:input.mode!=='read'&&m.commands.length>0}))})}
-        catch{return send(503,{error:'REGISTRY_UNAVAILABLE'})}
-        requireValue(result?.ok,'REGISTRY_CHANGED');
-      }else requireValue(Buffer.byteLength(body)<=16384);
+        const members=proposedGroupMembers(input,db.rows.find(row=>row.id===input.id)), rooms=new Map();
+        for(let i=0;i<members.length;i+=GROUP_BATCH){
+          const batch=await verifiedRooms(input,members.slice(i,i+GROUP_BATCH));
+          requireValue(input.rev===db.rev,'STALE');
+          for(const [key,value] of batch)rooms.set(key,value);
+        }
+        return send(200,update(input,rooms));
+      }
+      requireValue(bytes<=16384,'PAYLOAD_TOO_LARGE');
       return send(200,update(input));
-    }catch(e){send(400,{error:e.reason||'INVALID_DEVICE'})}
+    }catch(e){send(({PAYLOAD_TOO_LARGE:413,REGISTRY_UNAVAILABLE:503,GROUP_SAVE_BUSY:409})[e.reason]||400,
+      {error:e.reason||'INVALID_DEVICE'})}
   }
-  return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,sourceDDNS,get home(){return db.home},get homeRevision(){return homeRevision}};
+  return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,sourceDDNS,get home(){return db.home},get homeRevision(){return homeRevision},get catalogRevision(){return db.rev}};
 }

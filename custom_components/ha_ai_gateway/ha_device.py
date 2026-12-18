@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from operator import itemgetter
 import json
 import re
 
@@ -38,13 +39,16 @@ def bound_entity(hass, device, member):
     )
 
 
-def _page(rows, cursor):
+def _page(items, cursor, key=itemgetter("key"), render=None):
     page = []
     size = 0
-    for row in sorted((r for r in rows if r["key"] > cursor), key=lambda r: r["key"]):
+    for item in sorted((x for x in items if key(x) > cursor), key=key):
+        if len(page) == PAGE_SIZE:
+            return {"rows": page, "next": page[-1]["key"]}
+        row = render(item) if render else item
         # The worker uses ASCII-escaped JSON. Bound by bytes as well as row count.
         cost = len(json.dumps(row)) + 2
-        if page and (len(page) == PAGE_SIZE or size + cost > PAGE_BYTES):
+        if page and size + cost > PAGE_BYTES:
             return {"rows": page, "next": page[-1]["key"]}
         if cost > PAGE_BYTES:
             return {"ok": False}
@@ -99,11 +103,8 @@ async def registry_job(hass, entry, job):
         for e in er.entities.values():
             if e.device_id and can(e.entity_id, "read"):
                 accessible[e.device_id].append(e)
-        rows = []
-        for key, entries in accessible.items():
-            d = dr.async_get(key)
-            if not _device_enabled(d) or not REGISTRY_ID.fullmatch(d.id):
-                continue
+        def device_row(pair):
+            d, entries = pair
             area = home_area(d)
             assigned = _room(ar, area)
             rooms = {assigned["key"]: assigned} if assigned else {}
@@ -113,31 +114,51 @@ async def registry_job(hass, entry, job):
                     rooms[room["key"]] = room
                 else:
                     unassigned = True
-            rows.append({"key": d.id, "label": (d.name_by_user or d.name or d.id)[:80],
-                         "rooms": sorted(rooms.values(), key=lambda r: r["key"]), "unassigned": unassigned})
-        return {"ok": True, **_page(rows, cursor)}
+            return {"key": d.id, "label": (d.name_by_user or d.name or d.id)[:80],
+                    "rooms": sorted(rooms.values(), key=lambda r: r["key"]), "unassigned": unassigned}
+
+        eligible = ((d, entries) for key, entries in accessible.items()
+                    if _device_enabled(d := dr.async_get(key)) and REGISTRY_ID.fullmatch(d.id))
+        return {"ok": True, **_page(eligible, cursor, lambda p: p[0].id, device_row)}
     if not isinstance(device, str) or not REGISTRY_ID.fullmatch(device) or not _device_enabled(d := dr.async_get(device)):
         return {"ok": False}
     if mode == "entities":
-        rows = []
         area = home_area(d)
-        for e in entities.async_entries_for_device(er, device, include_disabled_entities=True):
-            if e.device_id != device or not REGISTRY_ID.fullmatch(e.id) or not can(e.entity_id, "read"):
-                continue
+
+        def entity_row(e):
             supported = e.disabled_by is None and bool(ENTITY.fullmatch(e.entity_id))
-            rows.append({"key": e.id, "entity": e.entity_id, "label": (e.name or e.original_name or e.entity_id)[:80],
-                         "supported": supported, "control": supported and e.entity_id.split(".")[0] in WRITABLE
-                         and can(e.entity_id, "control"), "room": entity_room(e, area),
-                         **(_snapshot(hass, e.entity_id) if supported else {})})
-        return {"ok": True, **_page(rows, cursor)}
+            return {"key": e.id, "entity": e.entity_id, "label": (e.name or e.original_name or e.entity_id)[:80],
+                    "supported": supported, "control": supported and e.entity_id.split(".")[0] in WRITABLE
+                    and can(e.entity_id, "control"), "room": entity_room(e, area),
+                    **(_snapshot(hass, e.entity_id) if supported else {})}
+
+        eligible = (e for e in entities.async_entries_for_device(er, device, include_disabled_entities=True)
+                    if e.id > cursor and e.device_id == device and REGISTRY_ID.fullmatch(e.id) and can(e.entity_id, "read"))
+        return {"ok": True, **_page(eligible, cursor, lambda e: e.id, entity_row)}
     if mode == "verify":
         members = job.get("members")
+        # Per-frame limit only: the app verifies an arbitrary selection in successive batches.
+        # Keep accepting 128 in a frame for earlier compatible app builds.
         if not isinstance(members, list) or not 1 <= len(members) <= 128:
             return {"ok": False}
+        include_room = job.get("include_room") is True
+        if include_room and len(members) > 48:
+            return {"ok": False}
+        if include_room:
+            ar = areas.async_get(hass)
+            device_area = getattr(devices, "async_get_effective_area_id", None)
+            effective = getattr(entities, "async_get_effective_area_id", None)
+            inherited = device_area(hass, d) if device_area else d.area_id
+        checked = []
         for m in members:
             if not _matches(dr, er, device, m) or not can(m["entity"], "read"):
                 return {"ok": False}
             if m.get("control") and (m["entity"].split(".")[0] not in WRITABLE or not can(m["entity"], "control")):
                 return {"ok": False}
-        return {"ok": True}
+            if include_room:
+                e = er.async_get(m["entity"])
+                area = effective(hass, e) if effective else e.area_id or inherited
+                room = _room(ar, area)
+                checked.append({"key": m["key"], "entity": m["entity"], "room": room["label"] if room else None})
+        return {"ok": True, **({"rows": checked} if include_room else {})}
     return {"ok": False}

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseSourceProof,prepareOrdinarySSH,ordinaryResult,containsSourceProof,analyzeSSH} from '../ai_gateway/ssh.mjs';
+import {execFileSync} from 'node:child_process';
+import {parseSourceProof,prepareOrdinarySSH,ordinaryResult,containsSourceProof,analyzeSSH,connectionArgs,sshArgs} from '../ai_gateway/ssh.mjs';
 const peer='89.160.20.31 20310 90.160.20.31 22';
 const token='haig-proof-v2-'+'a'.repeat(64);
 const proof='HAIG_DDNS_PROOF/2\n'+peer+'\n'+token+'\n';
@@ -10,14 +11,39 @@ test('exact SSH proof parser rejects receipt collisions, wrong peer format and l
     [proof.replace('20310','65536'),22],[peer+'\n'+'a'.repeat(64)+'\n',22],[proof.replace('89.160.20.31','::ffff:89.160.20.31'),22]])
     assert.throws(()=>parseSourceProof(text,port),{code:'SSH_DDNS_PROTOCOL'});
 });
+const ddns={mode:'manual',source:'wan.example.org',port:8447};
+const ssh={host:'vps.example.org',user:'ha',port:22,actions:['cpu']};
+const target={id:'lab',ssh,sourceDdns:ddns};
+const expectedResult=(wire,payload='',code=0)=>wire.frame+payload+wire.tail+code+'\n';
+
 test('ordinary SSH requires its own one-shot result frame, strips it and rejects both proof formats everywhere',()=>{
-  const target={sourceDdns:{mode:'manual'}},a=prepareOrdinarySSH(target,'sh -s'),b=prepareOrdinarySSH(target,'sh -s');
+  const a=prepareOrdinarySSH(target,'sh -s'),b=prepareOrdinarySSH(target,'sh -s');
   assert.notEqual(a.frame,b.frame);
-  assert.deepEqual(ordinaryResult(a,a.frame+'ok\n'),{stdout:'ok\n',stderr:''});
-  for(const [out,err] of [[proof,''],[a.frame+'ok\n',token],[b.frame+'ok\n',''],['ordinary\n',''],
-    [a.frame+peer+'\n'+'a'.repeat(64)+'\n','']])
-    assert.throws(()=>ordinaryResult(a,out,err),{code:'SSH_DDNS_PROTOCOL'});
+  assert.deepEqual(ordinaryResult(a,expectedResult(a,'ok\n')),{stdout:'ok\n',stderr:'',exit:0});
+  for(const [out,err,transport] of [[proof,''],[expectedResult(a,'ok\n'),token],
+    [expectedResult(b,'ok\n'),''],['ordinary\n',''],[a.frame+'ran, no end',''],[expectedResult(a,'ok')+'\n',''],
+    [expectedResult(a,peer+'\n'+'a'.repeat(64)+'\n'),''],[expectedResult(a,'ok',256),''],
+    [expectedResult(a,'ok'),' ',84],[expectedResult(a,'ok'),' ',255],[expectedResult(a,a.frame),'']])
+    assert.throws(()=>ordinaryResult(a,out,err,transport),{code:'SSH_DDNS_PROTOCOL'});
   assert(containsSourceProof('unrelated',peer+'\n'+'b'.repeat(64)+'\n'));
   assert.throws(()=>analyzeSSH('failed',proof),{code:'SSH_DDNS_PROTOCOL'});
-  assert.deepEqual(ordinaryResult({},'plain legacy SSH output\n'),{stdout:'plain legacy SSH output\n',stderr:''});
+  assert.deepEqual(ordinaryResult({},'plain legacy SSH output\n','',84),
+    {stdout:'plain legacy SSH output\n',stderr:'',exit:84});
+});
+
+test('one connection builder forces IPv4 only for DDNS across all four SSH command paths',()=>{
+  for(const command of ['cat /proc/loadavg','/usr/local/libexec/ha-ai-gateway-ops --stdio','sh -s','haig-ddns-proof-v2']){
+    assert.deepEqual(connectionArgs(target,'/tmp','lab',command,false).slice(0,2),['-4','-F']);
+    const legacy={id:'lab',ssh};
+    assert(!connectionArgs(legacy,'/tmp','lab',command,false).includes('-4'));
+  }
+  assert(sshArgs(target,'cpu','/tmp').includes('-4'));
+});
+
+test('a POSIX receipt distinguishes an application exit of 84 or 255 from channel status and preserves stdout',()=>{
+  for(const code of [0,84,255]){
+    const a=prepareOrdinarySSH(target,`printf '%s\\n' "d'Artagnan"; exit ${code}`);
+    const out=execFileSync('/bin/sh',['-c',a.command],{encoding:'utf8'});
+    assert.deepEqual(ordinaryResult(a,out,'ordinary stderr'),{stdout:"d'Artagnan\n",stderr:'ordinary stderr',exit:code});
+  }
 });

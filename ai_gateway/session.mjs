@@ -19,15 +19,21 @@ export function runCommand(target,key,command,signal,timeout){
   const bin=win?join(process.env.SystemRoot,'System32','OpenSSH','ssh.exe'):'/usr/bin/ssh';
   const env=win?{SystemRoot:process.env.SystemRoot,ProgramData:process.env.ProgramData,USERPROFILE:process.env.USERPROFILE}:{PATH:'/usr/bin:/bin',LC_ALL:'C'};
   return withAuth(target,env,auth=>new Promise(resolve=>{
-    const child=execFile(bin,args,{env:auth,timeout,signal,killSignal:'SIGKILL',maxBuffer:8192,windowsHide:true},(err,stdout,stderr)=>{
-      if(containsSourceProof(stdout,stderr)||framed.frame&&err?.code===84)return resolve({state:'failed',error:'SSH_DDNS_PROTOCOL'});
-      if(err && (!Number.isInteger(err.code)||err.code<1||err.code>=255)){
+    const child=execFile(bin,args,{env:auth,timeout,signal,killSignal:'SIGKILL',maxBuffer:8192+framed.extra,windowsHide:true},(err,stdout,stderr)=>{
+      const verify=()=>resolve({state:'unknown',error:'VERIFY_MANUALLY'});
+      if(containsSourceProof(stdout,stderr))return verify();
+      const transportIssue=err&&(framed.frame||!Number.isInteger(err.code)||err.code<1||err.code>=255);
+      if(transportIssue){
+        if(!signal.aborted&&framed.frame&&(stdout?.startsWith(framed.frame)||
+          Number.isInteger(err.code)&&err.code>0&&err.code<255))return verify();
         return resolve({state:'unknown',error:signal.aborted?'REVOKED':sshFailure({code:err.code,killed:err.killed,stderr})});
       }
-      let result;
-      try{result=ordinaryResult(framed,stdout,stderr)}catch{return resolve({state:'failed',error:'SSH_DDNS_PROTOCOL'})}
+      let reply;
+      try{reply=ordinaryResult(framed,stdout,stderr,err?.code??0)}catch{return verify()}
       const clean=s=>s.replace(/[\x00-\x08\x0b-\x1f\x7f]/g,'');
-      resolve({state:err?'failed':'ok',exit:err?.code??0,stdout:clean(result.stdout),stderr:clean(result.stderr)});
+      if(Buffer.byteLength(reply.stdout)>8192||Buffer.byteLength(reply.stderr)>8192)
+        return resolve({state:'unknown',error:'SSH_OUTPUT_LIMIT'});
+      resolve({state:reply.exit?'failed':'ok',exit:reply.exit,stdout:clean(reply.stdout),stderr:clean(reply.stderr)});
     });
     child.stdin.on('error',()=>{});
     child.stdin.end(command+'\n');
@@ -146,7 +152,7 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
         const key=s.shared?join(base.keyDir??'/config',id+'.key'):s.slot?path(s.slot):undefined;
         result=await run(t,key,text,s.controller.signal,timeout);
       }catch{result={state:'unknown',error:'SSH_ERROR'}}
-      if(containsSourceProof(result.stdout,result.stderr))result={state:'failed',error:'SSH_DDNS_PROTOCOL'};
+      if(containsSourceProof(result.stdout,result.stderr))result={state:'unknown',error:'VERIFY_MANUALLY'};
       if(active(id)!==s)result={state:'unknown',error:'REVOKED'};
       record({...event,state:result.state,exit:result.exit,error:result.error});
       return {id,request,kind,...result};

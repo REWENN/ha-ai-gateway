@@ -307,5 +307,39 @@ class ProtocolWorkerTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(gw._supports_groups(proto))
 
 
+class CatalogProtocolTest(unittest.IsolatedAsyncioTestCase):
+    setUp = AccessTest.setUp
+    async def test_paged_catalog_preserves_capabilities_and_reports_old_addon(self):
+        tool = gw.GatewayTool(None, self.entry, "test-fixture")
+        cursor = "a" * 20 + ".lab"
+        body = {"protocol": 1, "targets": [
+            {"id": "lab", "mode": "shell", "session": "local-session", "base_mode": "direct"},
+        ], "next_cursor": cursor}
+        args = NS(tool_args={"name": "Кухня", "limit": 1, "cursor": cursor})
+        response = AsyncMock()
+        status = 200
+        response.__aenter__.side_effect = lambda: NS(status=status, content_length=245, json=AsyncMock(return_value=body))
+        request = AsyncMock()
+        def send(*a, **k):
+            request(*a, **k).close()
+            return response
+        with patch.object(gw, "async_get_clientsession", return_value=NS(request=send)):
+            result = await tool.async_call(self.hass, args, self.ctx)
+            self.assertEqual(result.data["next_cursor"], cursor)
+            self.assertFalse(result.data["targets"][0]["shell"])
+            self.assertNotIn("session", result.data["targets"][0])
+            self.assertIn("/catalog?name=%D0%9A",request.call_args.args[1])
+            status = 404
+            result = await tool.async_call(self.hass, args, self.ctx)
+            self.assertEqual(result.data["error"], "catalog_upgrade_required")
+            status = 200
+            body["protocol"] = 2
+            result = await tool.async_call(self.hass, args, self.ctx)
+            self.assertEqual(result.data["error"], "catalog_upgrade_required")
+        for bad in ({"limit": 21}, {"limit": True}, {"name": ""}, {"whatever": "x"}):
+            with self.assertRaises(ValueError):
+                tool.request(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

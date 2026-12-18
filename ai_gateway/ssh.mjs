@@ -79,7 +79,7 @@ export function connectionArgs(t,dir,identity,cmd,noInput,identityPath=dir+'/'+i
   const s=t.ssh;
   const known = dir.replaceAll('\\','/')+'/known_hosts';
   const password=t.password!==undefined;
-  return ['-F','none','-T',...(noInput?['-n']:[]),'-o',password?'BatchMode=no':'BatchMode=yes','-o','IdentitiesOnly=yes',
+  return [...(t.sourceDdns?['-4']:[]),'-F','none','-T',...(noInput?['-n']:[]),'-o',password?'BatchMode=no':'BatchMode=yes','-o','IdentitiesOnly=yes',
     '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile="'+known+'"',
     '-o','GlobalKnownHostsFile=none','-o','UpdateHostKeys=no','-o','ClearAllForwardings=yes',
     '-o','IdentityAgent=none','-o','ForwardAgent=no','-o','ConnectTimeout=6',
@@ -120,23 +120,37 @@ export function containsSourceProof(...streams){
 }
 
 export function prepareOrdinarySSH(target,command){
-  if(!target.sourceDdns)return {command};
-  const frame='HAIG_SSH_RESULT/1:'+randomBytes(16).toString('hex')+'\n';
+  if(!target.sourceDdns)return {command,extra:0};
+  const id='HAIG_SSH_RESULT/2:'+randomBytes(16).toString('hex');
+  const frame=id+':begin\n',tail='\n'+id+':exit:';
   const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
-  // The target runs only the usual command, after a nonce-bound frame from the real shell.
-  // Never send a caller's shell script here: sessions use stdin to the fixed "sh -s".
-  return {command:"printf '%s\\n' "+quote(frame.trimEnd())+"; exec /bin/sh -c "+quote(command),frame};
+  // SSH's exit status describes the SSH channel only. After an ordinary command actually
+  // returns, emit a separate nonce-bound application status. A candidate forced command,
+  // truncated output or broken transport cannot synthesize a complete execution receipt.
+  return {command:"printf '%s\\n' "+quote(frame.trimEnd())+"; /bin/sh -c "+quote(command)+
+    '; haig_status=$?; printf '+quote('\n%s%d\n')+' '+quote(id+':exit:')+' "$haig_status"; exit 0',
+    frame,tail,extra:256};
 }
-export function ordinaryResult(expected,stdout='',stderr='',exit){
-  if(containsSourceProof(stdout,stderr)||expected.frame&&exit===84)throw sshProofResponse();
-  if(expected.frame){
-    if(!stdout.startsWith(expected.frame))throw sshProofResponse();
-    stdout=stdout.slice(expected.frame.length);
-  }
-  return {stdout,stderr};
+export function ordinaryResult(expected,stdout='',stderr='',transportExit=0){
+  if(containsSourceProof(stdout,stderr))throw sshProofResponse();
+  if(!expected.frame)return {stdout,stderr,exit:transportExit};
+  const end=stdout.lastIndexOf(expected.tail);
+  if(transportExit!==0||!stdout.startsWith(expected.frame)||end<expected.frame.length)throw sshProofResponse();
+  const status=stdout.slice(end+expected.tail.length);
+  const body=stdout.slice(expected.frame.length,end);
+  if(!/^(?:0|[1-9][0-9]{0,2})\n(?![\s\S])/.test(status)||Number(status)>255||
+    body.includes(expected.frame)||body.includes(expected.tail))throw sshProofResponse();
+  return {stdout:body,stderr,exit:Number(status)};
+}
+export function sshApplicationFailure(result){
+  // Only fully framed ordinary responses reach here, never a proof or a raw transport reply.
+  const text=result.stdout.replace(/[^\x20-\x7e\n\t]/g,'').trim();
+  return Object.assign(Error('SSH program returned nonzero'),{code:'SSH_APPLICATION',exit:result.exit,
+    output:text.slice(0,4096),truncated:text.length>4096});
 }
 export function sshFailure(e) {
   if(['SSH_DDNS_PENDING','SSH_DDNS_PROTOCOL'].includes(e.code))return e.code;
+  if(e.code==='SSH_APPLICATION')return 'SSH_REMOTE';
   if (e.code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'SSH_OUTPUT_LIMIT';
   if (e.killed || e.code==='ETIMEDOUT') return 'SSH_TIMEOUT';
   if (e.code==='ENOENT') return 'SSH_BINARY_MISSING';
@@ -205,12 +219,15 @@ export async function runSSH(t,action,{dir='/config',timeout=14000}={}) {
   const env=win ? {ProgramData:process.env.ProgramData,SystemRoot:process.env.SystemRoot,USERPROFILE:process.env.USERPROFILE} :
     {PATH:'/usr/bin:/bin',LC_ALL:'C'};
   let result;
-  try{result=await withAuth(t,env,auth=>exec(bin,args,{timeout,killSignal:'SIGKILL',maxBuffer:16384,env:auth,windowsHide:true}))}
+  try{result=await withAuth(t,env,auth=>exec(bin,args,{timeout,killSignal:'SIGKILL',maxBuffer:16384+expected.extra,env:auth,windowsHide:true}))}
   catch(e){
-    if(containsSourceProof(e.stdout,e.stderr)||expected.frame&&e.code===84)throw sshProofResponse();
+    if(containsSourceProof(e.stdout,e.stderr)||expected.frame&&(e.stdout?.startsWith(expected.frame)||
+      Number.isInteger(e.code)&&e.code>0&&e.code<255))throw sshProofResponse();
     throw e;
   }
-  const {stdout}=ordinaryResult(expected,result.stdout,result.stderr);
+  const reply=ordinaryResult(expected,result.stdout,result.stderr);
+  if(reply.exit!==0)throw sshApplicationFailure(reply);
+  const {stdout}=reply;
   if (Object.hasOwn(t.ssh.probes||{},action)) {
     const output=stdout.replace(/[^\x20-\x7e\n\t]/g,'').trim();
     return {output:output.slice(0,4096),truncated:output.length>4096,issues:[]};

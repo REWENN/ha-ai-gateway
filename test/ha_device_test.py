@@ -126,6 +126,34 @@ class RegistryTest(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(json.dumps(page)), 65_000)
         self.assertEqual(module._page(rows, page["next"])["rows"], rows[1:2])
 
+    async def test_registry_state_load_is_page_bounded_and_verify_only_replies_for_members(self):
+        for i in range(10, 1060):
+            self.add(f"sensor.large_{i:04d}", i)
+        first = await self.job("entities")
+        self.assertEqual(len(first["rows"]), 24)
+        self.assertLessEqual(len(self.read_states), 24)
+        seen = first["rows"][:]
+        next_key = first["next"]
+        while next_key is not None:
+            part = await self.job("entities", cursor=next_key)
+            next_key = part["next"]
+            seen.extend(part["rows"])
+        self.assertEqual(len({r["key"] for r in seen}), 1054)
+        self.assertEqual(len(self.read_states), 1052)  # all supported/readable entries exactly once
+
+        member = self.rows["sensor.temperature"]
+        grants = [{"key": member.id, "entity": member.entity_id, "control": False}]
+        self.assertEqual(await self.job("verify", members=grants), {"ok": True})  # earlier app format
+        result = await self.job("verify", members=grants, include_room=True)
+        self.assertEqual(result, {"ok": True, "rows": [
+            {"key": member.id, "entity": member.entity_id, "room": "Прихожая"}
+        ]})
+        member.area_id = None
+        self.assertEqual((await self.job("verify", members=grants, include_room=True))["rows"][0]["room"], "Кабинет")
+        denied = await self.job("verify", members=grants * 49, include_room=True)
+        self.assertFalse(denied["ok"])
+        self.assertFalse((await self.job("verify", members=grants*129))["ok"])
+
     async def test_discovery_and_dispatch_validate_exact_saved_binding(self):
         row = self.rows["light.desk"]
         member = {"entity": row.entity_id, "key": row.id, "control": True}

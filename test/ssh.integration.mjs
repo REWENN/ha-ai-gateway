@@ -47,6 +47,30 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
         seen.push(info.command);
         const stream=open();
         stream.on('error',()=>{});
+        const marker=/HAIG_SSH_RESULT\/2:([a-f0-9]{32}):begin/.exec(info.command)?.[1];
+        if(marker){
+          // Synthetic enrolled server; simulate valid and truncated ordinary replies, not a live action.
+          let input='';
+          const write=(body,code=0)=>{
+            const id='HAIG_SSH_RESULT/2:'+marker;
+            stream.write(id+':begin\n'+body);
+            if(behavior!=='ddns-no-footer')stream.write('\n'+id+':exit:'+code+'\n');
+            stream.exit(0);stream.end();
+          };
+          if(info.command.includes('ha-ai-gateway-ops --stdio')){
+            stream.on('data',data=>input+=data);
+            stream.on('end',()=>write(JSON.stringify(behavior==='ddns-84'?{error:'COMMAND_FAILED'}:
+              {name:JSON.parse(input).name}),behavior==='ddns-84'?84:0));
+          }else if(info.command.includes('LC_ALL=C df -Pk /')){
+            write(behavior==='ddns-84'?'real diagnostic output\n':
+              'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/example 1000 100 900 10% /\n',
+              behavior==='ddns-84'?84:0);
+          }else{
+            stream.on('data',()=>{});
+            stream.on('end',()=>write('ordinary output\n',84));
+          }
+          return;
+        }
         if(info.command==='/usr/local/libexec/ha-ai-gateway-ops --stdio'){
           let input='';
           stream.on('data',data=>input+=data);
@@ -183,6 +207,25 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
       shell.stop('lab');
       await assert.rejects(shell.execute(cmd));
     }
+  });
+  await t.test('DDNS receipt preserves ordinary diagnostics and named errors, and rejects truncated replies',async()=>{
+    if(process.platform==='win32')return;
+    const target={...items.get('lab'),shared:true,keyDir:dir,sourceDdns:{mode:'manual',source:'wan.example.org',port:8447}};
+    const payload={name:'note'};
+    try{
+      behavior='ok';
+      assert.deepEqual(await remote(target,dir,payload),{name:'note'});
+      assert.equal((await runSSH(target,'disk',{dir})).metrics.usedPercent,10);
+      behavior='ddns-84';
+      assert.deepEqual(await remote(target,dir,payload),{error:'COMMAND_FAILED'});
+      await assert.rejects(runSSH(target,'disk',{dir}),{code:'SSH_APPLICATION',exit:84,output:'real diagnostic output'});
+      const shell=await runCommand(target,join(dir,'lab.key'),'id -un',new AbortController().signal,5000);
+      assert.deepEqual(shell,{state:'failed',exit:84,stdout:'ordinary output\n',stderr:''});
+      behavior='ddns-no-footer';
+      await assert.rejects(remote(target,dir,payload),{code:'SSH_DDNS_PROTOCOL'});
+      assert.deepEqual(await runCommand(target,join(dir,'lab.key'),'id -un',new AbortController().signal,5000),
+        {state:'unknown',error:'VERIFY_MANUALLY'});
+    }finally{behavior='ok'}
   });
   await t.test('remote errors are redacted',async()=>{
     behavior='fail';
