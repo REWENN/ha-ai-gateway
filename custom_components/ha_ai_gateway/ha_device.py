@@ -11,6 +11,8 @@ ENTITY = re.compile(r"(light|switch|fan|input_boolean|sensor|binary_sensor)\.[a-
 WRITABLE = {"light", "switch", "fan", "input_boolean"}
 PAGE_SIZE = 24
 PAGE_BYTES = 56_000  # The paired worker accepts less than 64 KiB including its result envelope.
+# At most three 80-character labels in each row, even when ASCII-escaped.
+NAME_BATCH_MAX = 20
 
 
 def _device_enabled(d):
@@ -62,8 +64,12 @@ def _room(ar, area_id):
     return {"key": area.id, "label": area.name[:80]} if area else None
 
 
+def _entity_text(value):
+    return " ".join(value[:80].split()) if isinstance(value, str) else ""
+
+
 def _entity_label(entity):
-    return " ".join((entity.name or entity.original_name or entity.entity_id)[:80].split())
+    return _entity_text(entity.name) or _entity_text(entity.original_name) or entity.entity_id
 
 
 def _snapshot(hass, entity):
@@ -146,7 +152,8 @@ async def registry_job(hass, entry, job):
         if not isinstance(members, list) or not 1 <= len(members) <= 128:
             return {"ok": False}
         include_room = job.get("include_room") is True
-        if include_room and len(members) > 48:
+        include_original = include_room and job.get("include_original_name") is True
+        if include_room and len(members) > (NAME_BATCH_MAX if include_original else 48):
             return {"ok": False}
         if include_room:
             ar = areas.async_get(hass)
@@ -170,16 +177,17 @@ async def registry_job(hass, entry, job):
                     # it up last and only for this already verified, readable selection.
                     state = hass.states.get(e.entity_id)
                     display = state.attributes.get("friendly_name") if state else None
-                    if isinstance(display, str) and display.strip():
-                        label = " ".join(display[:80].split())
-                if label and label != e.entity_id:
-                    row["entity_label"] = label
-                    # Keep 48 worst-case Unicode rows under the legacy 64 KiB bridge envelope.
+                    label = _entity_text(display) or label
+                row["entity_label"] = label if label and label != e.entity_id else None
+                if include_original:
+                    # Only the verified registry entry may supply the search alias.
+                    original = _entity_text(e.original_name)
+                    row["entity_original_name"] = original if original and original not in (label, e.entity_id) else None
+                elif row["entity_label"]:
+                    # Keep earlier apps' 48 worst-case rows under the bridge envelope.
                     while len(json.dumps(row)) > 1250 and row["entity_label"]:
                         row["entity_label"] = row["entity_label"][:-1]
                     row["entity_label"] = row["entity_label"].rstrip() or None
-                else:
-                    row["entity_label"] = None
                 checked.append(row)
         return {"ok": True, **({"rows": checked} if include_room else {})}
     return {"ok": False}

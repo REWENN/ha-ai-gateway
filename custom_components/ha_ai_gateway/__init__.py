@@ -57,7 +57,7 @@ class GatewayTool(llm.Tool):
                    "next_cursor as cursor with the same filters to continue. Only displayed direct=true "
                    "allows named writes; shell=true permits SSH using the current session.")
     parameters = probatio.Schema({
-        probatio.Optional("name", description="Part of the device name or group name"): str,
+        probatio.Optional("name", description="Part of the device or group name, original or customized HA entity name, or entity ID"): str,
         probatio.Optional("type", description="Exact target type, for example native, ssh, https, api"): str,
         probatio.Optional("room", description="Part of the Home Assistant area name"): str,
         probatio.Optional("id", description="Exact target ID"): str,

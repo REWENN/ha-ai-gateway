@@ -155,6 +155,51 @@ class RegistryTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(denied["ok"])
         self.assertFalse((await self.job("verify", members=grants*129))["ok"])
 
+    async def test_verify_keeps_original_and_renamed_labels_only_for_granted_selection(self):
+        sensor = self.rows["sensor.temperature"]
+        sensor.name, sensor.original_name = "Температура воздуха", "Temperature"
+        self.rows["switch.private"].original_name = "Private name"
+        self.rows["camera.room"].original_name = "Unselected name"
+        choice = {"key": sensor.id, "entity": sensor.entity_id, "control": False}
+        legacy = await self.job("verify", members=[choice], include_room=True)
+        self.assertNotIn("entity_original_name", legacy["rows"][0])
+
+        flags = {"include_room": True, "include_original_name": True}
+        result = await self.job("verify", members=[choice], **flags)
+        self.assertEqual(result["rows"], [{
+            "key": sensor.id, "entity": "sensor.temperature", "room": "Прихожая",
+            "entity_label": "Температура воздуха", "entity_original_name": "Temperature",
+        }])
+        self.assertNotIn("Unselected name", json.dumps(result))
+        private = self.rows["switch.private"]
+        self.assertEqual(await self.job("verify", members=[choice, {"key": private.id, "entity": private.entity_id}],
+                                        **flags), {"ok": False})
+        self.assertEqual(self.read_states, [])
+        sensor.name = None
+        row = (await self.job("verify", members=[choice], **flags))["rows"][0]
+        self.assertEqual(row["entity_label"], "Temperature")
+        self.assertIsNone(row["entity_original_name"])  # No duplicate alias.
+
+    async def test_worst_case_name_batches_fit_the_existing_bridge_envelope(self):
+        self.rooms["desk"].name = "🏠" * 80
+        members = []
+        for i in range(10, 31):
+            entity = "binary_sensor." + "x" * 98 + str(i)
+            self.add(entity, i)
+            row = self.rows[entity]
+            row.name, row.original_name = "💡" * 80, "🌡" * 80
+            members.append({"key": row.id, "entity": entity})
+        flags = {"include_room": True, "include_original_name": True}
+        result = await self.job("verify", members=members[:20], **flags)
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(result["rows"]), 20)
+        self.assertTrue(all(row["entity_label"] == "💡" * 80 and row["entity_original_name"] == "🌡" * 80
+                            and row["room"] == "🏠" * 80 for row in result["rows"]))
+        frame = {"result": {"token": "a" * 36, **result}, "initial": False, "full": True,
+                 "protocol": {"major": 1, "version": "0.10.0", "features": ["ha-device-registry-v1"]}}
+        self.assertLess(len(json.dumps(frame).encode()), 65_536)
+        self.assertEqual(await self.job("verify", members=members, **flags), {"ok": False})
+
     async def test_display_name_falls_back_to_authorized_ha_state_only(self):
         sensor = self.rows["sensor.temperature"]
         self.states[sensor.entity_id].attributes["friendly_name"] = "Температура воздуха"

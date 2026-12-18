@@ -95,8 +95,9 @@ export function catalogPage(items,params,revision=''){
   const suitable=t=>{
     const part=(x,q)=>typeof x==='string'&&normalize(x).includes(q);
     const kind=catalogType(t);
+    // The verified original name is a search alias, not a catalog response field.
     return (!filters.id||t.id===filters.id)&&(!filters.type||kind===filters.type)&&
-      (!filters.name||[t.label,t.id,t.group_label,t.entity_label].some(x=>part(x,filters.name)))&&
+      (!filters.name||[t.label,t.id,t.group_label,t.entity_label,t.entity_original_name].some(x=>part(x,filters.name)))&&
       (!filters.room||part(t.room,filters.room));
   };
   const page=[];

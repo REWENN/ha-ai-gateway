@@ -65,8 +65,10 @@ test('over 1000 configured devices and over 1000 selected entities persist, with
   assert.equal(saved.rows.at(-1).members.length,1075);
   assert.equal(f.items.size,2125);
   assert.equal(f.reg.visible.size,1075);
-  assert.equal(calls.length,2*Math.ceil(members.length/token.batch));
-  assert.equal(calls.filter(q=>q.include_room).length,Math.ceil(members.length/token.batch));
+  const metadataCalls=calls.filter(q=>q.include_room);
+  assert.equal(calls.length,Math.ceil(members.length/token.batch)+metadataCalls.length);
+  assert.equal(metadataCalls.length,Math.ceil(members.length/20));
+  assert.ok(metadataCalls.every(q=>q.members.length<=20&&q.include_original_name===true));
   assert.equal(calls.flatMap(q=>q.members).filter(m=>m.control).length,2);
   assert.equal(f.reg.visible.get(memberId('big',members[0].key)).mode,'read');
   const leaf=f.reg.visible.get(memberId('big',members[850].key));

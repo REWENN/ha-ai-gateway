@@ -154,13 +154,22 @@ test('device registry discovery and typed entity calls use the paired worker, wi
   await tail;assert.deepEqual((await ignored).issues,['HA_ENTITY_UNAVAILABLE']);
 });
 
-test('MCP finds only the backend-verified HA display name, independent of group and entity ID',async t=>{
+test('MCP finds a published entity by both verified HA names without replacing its technical ID or rights',async t=>{
   let worker='old';
-  const entity='sensor.th_01', selected={key:k(2),entity,commands:[],entity_label:'Имя из браузера'};
+  // This ID must not itself contain "temperature", or the alias test would pass without the fix.
+  const entity='sensor.th_01',selected={key:k(2),entity,commands:[],entity_label:'Имя из браузера',
+    entity_original_name:'Forged alias'};
   const card={...form,label:'Климат',members:[selected]};
-  const {items,reg}=fixture(t,async q=>worker==='old'?{ok:true}:worker==='deny'?{ok:false}:
-    {ok:true,rows:q.members.map(m=>({key:m.key,entity:m.entity,room:null,
-      ...(worker==='new'?{entity_label:'Температура воздуха'}:{})}))});
+  const {items,reg,root}=fixture(t,async q=>{
+    assert.equal(q.include_original_name,true);
+    assert.deepEqual(q.members,[{key:selected.key,entity,control:false}]);
+    if(worker==='old')return {ok:true};
+    if(worker==='deny')return {ok:false};
+    const row={key:selected.key,entity,room:null,entity_label:'Температура воздуха'};
+    if(worker==='new')row.entity_original_name='Temperature';
+    if(worker==='removed-original')row.entity_original_name=null;
+    return {ok:true,rows:[row]};
+  });
   const server=createServer((req,res)=>{
     if(req.url.startsWith('/v1/catalog')){
       req.socket.authorized=true;
@@ -177,18 +186,32 @@ test('MCP finds only the backend-verified HA display name, independent of group 
   assert.equal((await save('add')).status,200);
   assert.equal((await find(entity)).length,1);
   assert.deepEqual(await find('из браузера'),[]);
+  assert.deepEqual(await find('Forged alias'),[]);
   assert.deepEqual(await find('Температура воздуха'),[]);
+  assert.deepEqual(await find('Temperature'),[]);
   worker='new';
   assert.equal((await save('edit')).status,200);
-  const hits=await find('температура воздуха');
-  assert.equal(hits[0].entity_label,'Температура воздуха');
-  assert.equal(hits[0].id,(await find('Климат'))[0].id);
-  assert.equal(hits[0].id,(await find(entity))[0].id);
+  const [hit]=await find('температура воздуха');
+  assert.equal(hit.entity_label,'Температура воздуха');
+  assert.equal(hit.id,memberId('desk',selected.key));
+  for(const name of ['TEMPERATURE','Климат','sensor.th_01']){
+    assert.deepEqual(await find(name),[hit]);
+  }
+  assert.equal(hit.mode,'read');
+  assert.ok(!hit.changes&&!Object.hasOwn(hit,'entity_original_name'));
+  assert.equal(devices(raw,new Map(),root,()=>{}).visible.get(hit.id).entity_original_name,'Temperature');
   assert.deepEqual(await find('из браузера'),[]);
-  worker='room-only';
+  assert.deepEqual(await find('Forged alias'),[]);
+  worker='display-only';
   assert.equal((await save('edit')).status,200);
-  assert.equal((await find('Температура воздуха')).length,1);
+  assert.deepEqual(await find('Temperature'),[hit]);
   worker='deny';
   assert.equal((await save('edit')).status,400);
-  assert.equal((await find('Температура воздуха')).length,1);
+  assert.deepEqual(await find('Температура воздуха'),[hit]);
+  assert.deepEqual(await find('Temperature'),[hit]);
+  worker='removed-original';
+  assert.equal((await save('edit')).status,200);
+  assert.deepEqual(await find('Temperature'),[]);
+  assert.deepEqual(await find('Температура воздуха'),[hit]);
+  assert.deepEqual(await find(entity),[hit]);
 });

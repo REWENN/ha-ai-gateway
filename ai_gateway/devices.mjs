@@ -1,5 +1,5 @@
 import {configuration as sourceConfig,manager as sourceManager} from './source-ddns.mjs';
-import {expandGroup,memberId,normalizedGroup,registryId,roomLabel} from './ha-device.mjs';
+import {expandGroup,memberId,normalizedGroup,registryId,roomLabel,VERIFIED_GROUP_METADATA} from './ha-device.mjs';
 import {validPassword} from './ssh.mjs';
 import {sessions} from './session.mjs';
 import {execFileSync} from 'node:child_process';
@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {parseConfig,diagnostics} from './gateway.mjs';
 
 const validId = x=>typeof x==='string' && /^[a-z][a-z0-9_-]{0,39}$/.test(x);
-const OWNER_BODY=65536, GROUP_BATCH=48, GROUP_DRAFT_BYTES=8*1024*1024, GROUP_IDLE_MS=90000;
+const OWNER_BODY=65536, GROUP_BATCH=48, GROUP_META_BATCH=20, GROUP_DRAFT_BYTES=8*1024*1024, GROUP_IDLE_MS=90000;
 function requireValue(ok,code='INVALID_DEVICE'){
   if(!ok)throw Object.assign(Error(code),{reason:code});
 }
@@ -120,7 +120,7 @@ function proposedGroupMembers(input,old){
     return {...m,commands:saved?.entity===m.entity?m.commands.filter(c=>saved.commands.includes(c)):[]};
   });
 }
-function normalize(input,old,rooms){
+function normalize(input,old,metadataByMember){
   const d={};
   for(const k of ['id','label','type','mode','host','port','user','auth','unit','hostKey','path','entity','files','commands','actions']){
     if(input[k]!==undefined)d[k]=input[k];
@@ -132,13 +132,15 @@ function normalize(input,old,rooms){
     d.explicitCommands=true;
     const previous=new Map(old?.type==='ha_device'&&old.device===d.device?savedGroupMembers(old).map(m=>[m.key,m]):[]);
     d.members=proposedGroupMembers({...d,members:input.members,explicitCommands:input.explicitCommands},old).map(m=>{
-      // Only verified entries supply room names. A v1 worker without room metadata
-      // does not erase the last verified room for the same immutable association.
+      // An older worker omits fields it does not know. Preserve only previously
+      // verified metadata for the same binding, not metadata from the editor.
       const prior=previous.get(m.key);
-      const same=prior?.entity===m.entity?prior:undefined, verified=rooms?.get(m.key);
-      const room=verified?verified.room:same?.room;
-      const entity_label=verified&&Object.hasOwn(verified,'entity_label')?verified.entity_label:same?.entity_label;
-      return {...m,...(room?{room}:{}),...(entity_label?{entity_label}:{})};
+      const same=prior?.entity===m.entity?prior:undefined, verified=metadataByMember?.get(m.key);
+      const metadata=Object.fromEntries(VERIFIED_GROUP_METADATA.flatMap(field=>{
+        const value=verified&&Object.hasOwn(verified,field)?verified[field]:same?.[field];
+        return value?[[field,value]]:[];
+      }));
+      return {...m,...metadata};
     });
   }
   if(d.type==='ssh'){
@@ -233,7 +235,8 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       if(!ids.has(id))continue;
       const actions=diagnostics(t).filter(a=>t.actions.includes(a));
       const exposed={id,label:t.label,type:t.type,actions,mode:t.mode,
-        ...(t.group?{group:t.group,group_label:t.group_label}: {}),...(t.room?{room:t.room}:{}),...(t.entity_label?{entity_label:t.entity_label}:{})};
+        ...(t.group?{group:t.group,group_label:t.group_label}: {}),
+        ...Object.fromEntries(VERIFIED_GROUP_METADATA.filter(field=>t[field]).map(field=>[field,t[field]]))};
       if(t.changes && (t.managed || optedIn.has(id))){
         changeIds.push(id);
         exposed.changes={files:t.changes.files,commands:t.mode==='read'?[]:t.changes.commands};
@@ -275,7 +278,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     }
     return {rows,home:db.home,rev:db.rev,catalogRev,bridge:bridgeStatus(),history:shell.history};
   }
-  function update(input,rooms,compact=false){
+  function update(input,metadataByMember,compact=false){
     requireValue(input && input.rev===db.rev,'STALE');
     const data=structuredClone(db), {op,id}=input;
     const idx=data.rows.findIndex(t=>t.id===id),old=data.rows[idx];
@@ -340,7 +343,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
         commands:names(input.commands),files:names(input.files),rev:randomUUID()});
     }else{
       requireValue(op==='add'?idx===-1&&!items.has(id):op==='edit' && idx!==-1,'DUPLICATE');
-      row=normalize(input,old,rooms);
+      row=normalize(input,old,metadataByMember);
       if(old){
         requireValue(old.type===row.type && (row.type!=='ha_device'||old.device===row.device),'NEW_ID_REQUIRED');
         if(row.type==='ssh' && old.auth!==row.auth)
@@ -429,21 +432,22 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     requireValue(!draft.busy,'GROUP_SAVE_BUSY');
     return draft;
   }
-  async function verifiedRooms(input,members,includeRoom=true){
+  async function verifiedMetadata(input,members,includeMetadata=true){
     let result;
     try{result=await discover({view:'verify',device:input.device,
-      ...(includeRoom?{include_room:true}:{}),
+      ...(includeMetadata?{include_room:true,include_original_name:true}:{}),
       members:members.map(m=>({key:m.key,entity:m.entity,control:input.mode!=='read'&&m.commands.length>0}))})}
     catch{throw Object.assign(Error('REGISTRY_UNAVAILABLE'),{reason:'REGISTRY_UNAVAILABLE'})}
     requireValue(result?.ok,'REGISTRY_CHANGED');
-    if(!includeRoom||result.rows===undefined)return new Map(); // earlier worker used {ok:true}
+    if(!includeMetadata||result.rows===undefined)return new Map(); // earlier worker used {ok:true}
     requireValue(Array.isArray(result.rows)&&result.rows.length===members.length,'REGISTRY_CHANGED');
     const expected=new Map(members.map(m=>[m.key,m.entity])), out=new Map();
     for(const row of result.rows){
       requireValue(row&&expected.get(row.key)===row.entity&&expected.has(row.key)&&!out.has(row.key)&&
-        (row.room===null||typeof row.room==='string')&&
-        (!Object.hasOwn(row,'entity_label')||row.entity_label===null||typeof row.entity_label==='string'),'REGISTRY_CHANGED');
-      out.set(row.key,{room:roomLabel(row.room),...(Object.hasOwn(row,'entity_label')?{entity_label:roomLabel(row.entity_label)}:{})});
+        Object.hasOwn(row,'room')&&VERIFIED_GROUP_METADATA.every(field=>
+          !Object.hasOwn(row,field)||row[field]===null||typeof row[field]==='string'),'REGISTRY_CHANGED');
+      out.set(row.key,Object.fromEntries(VERIFIED_GROUP_METADATA.filter(field=>Object.hasOwn(row,field))
+        .map(field=>[field,roomLabel(row[field])])));
     }
     return out;
   }
@@ -457,7 +461,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     requireValue(tx.bytes+bytes<=GROUP_DRAFT_BYTES,'GROUP_SAVE_SIZE');
     tx.busy=true;
     try{
-      await verifiedRooms(tx.proposal,members,false);
+      await verifiedMetadata(tx.proposal,members,false);
       requireValue(draft===tx,'GROUP_SAVE_EXPIRED');
       requireValue(tx.proposal.rev===db.rev,'STALE');
       for(const m of members){tx.keys.add(m.key);tx.entities.add(m.entity);tx.members.push(m)}
@@ -473,17 +477,17 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     try{
       // The form may have spent time uploading after validating its first part.
       // Re-read permissions and area metadata now; no partial runtime publication.
-      const rooms=new Map();let total=tx.bytes;
-      for(let i=0;i<tx.members.length;i+=GROUP_BATCH){
-        const checked=await verifiedRooms(tx.proposal,tx.members.slice(i,i+GROUP_BATCH));
+      const metadataByMember=new Map();let total=tx.bytes;
+      for(let i=0;i<tx.members.length;i+=GROUP_META_BATCH){
+        const checked=await verifiedMetadata(tx.proposal,tx.members.slice(i,i+GROUP_META_BATCH));
         requireValue(draft===tx,'GROUP_SAVE_EXPIRED');
         requireValue(tx.proposal.rev===db.rev,'STALE');
         total+=Buffer.byteLength(JSON.stringify([...checked]),'utf8');
         requireValue(total<=GROUP_DRAFT_BYTES,'GROUP_SAVE_SIZE');
-        for(const [key,value] of checked)rooms.set(key,value);
+        for(const [key,value] of checked)metadataByMember.set(key,value);
         keepDraft(tx);
       }
-      return update({...tx.proposal,members:tx.members},rooms);
+      return update({...tx.proposal,members:tx.members},metadataByMember);
     }finally{endDraft(tx)}
   }
   async function handler(req,send){
@@ -529,13 +533,13 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       }
       if(input?.type==='ha_device' && ['add','edit'].includes(input.op)){
         requireValue(input.rev===db.rev,'STALE');
-        const members=proposedGroupMembers(input,db.rows.find(row=>row.id===input.id)), rooms=new Map();
-        for(let i=0;i<members.length;i+=GROUP_BATCH){
-          const batch=await verifiedRooms(input,members.slice(i,i+GROUP_BATCH));
+        const members=proposedGroupMembers(input,db.rows.find(row=>row.id===input.id)), metadataByMember=new Map();
+        for(let i=0;i<members.length;i+=GROUP_META_BATCH){
+          const batch=await verifiedMetadata(input,members.slice(i,i+GROUP_META_BATCH));
           requireValue(input.rev===db.rev,'STALE');
-          for(const [key,value] of batch)rooms.set(key,value);
+          for(const [key,value] of batch)metadataByMember.set(key,value);
         }
-        return send(200,update(input,rooms));
+        return send(200,update(input,metadataByMember));
       }
       requireValue(bytes<=16384,'PAYLOAD_TOO_LARGE');
       return send(200,update(input,undefined,req.headers['x-gateway-status-only']==='1'));
