@@ -127,7 +127,7 @@ test('the real Ingress picker filters by device and room, shows current states, 
   assert.equal(reg.visible.size,0);assert.deepEqual(errors,[]);
 });
 
-test('thousand-device picker and thousand-entity draft stay pageable, with filtered bulk selection and atomic save',async t=>{
+test('large picker applies both bulk actions to every filtered page without changing hidden grants',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'haig-scale-ui-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const k=i=>i.toString(16).padStart(32,'0'), owner='a'.repeat(32), allDevices=1100, allEntities=1065;
   const items=new Map(), dev=k(1042), room={key:'lab',label:'Лаборатория'};
@@ -135,6 +135,7 @@ test('thousand-device picker and thousand-entity draft stay pageable, with filte
   const members=Array.from({length:allEntities},(_,i)=>({key:k(i+1),entity:'switch.scale_'+String(i+1).padStart(4,'0'),
     label:'Сущность '+String(i+1).padStart(4,'0'),supported:true,control:true,room,state:'off'}));
   const byKey=new Map(members.map(m=>[m.key,m])), checks=[];
+  let expectedRuntimeSize=39;
   const raw={approver_id:owner,targets:Array.from({length:39},(_,i)=>({id:'website_'+i,https:['example.org']}))};
   const pageAt=(rows,cursor)=>{
     const remaining=rows.filter(r=>r.key>cursor);
@@ -146,7 +147,7 @@ test('thousand-device picker and thousand-entity draft stay pageable, with filte
     assert.equal(q.device,dev);assert.ok(q.members.length>0&&q.members.length<=48);
     checks.push(q);
     assert.ok(q.members.every(m=>byKey.get(m.key)?.entity===m.entity));
-    assert.equal(items.size,39); // No member is active during either verification pass.
+    assert.equal(items.size,expectedRuntimeSize); // Both verification passes leave the old catalogue active.
     return {ok:true,...(q.include_room?{rows:q.members.map(m=>({key:m.key,entity:m.entity,room:room.label}))}:{})};
   };
   const reg=devices(raw,items,dir,()=>{},()=>({online:true,master:true}),discover);
@@ -193,6 +194,9 @@ test('thousand-device picker and thousand-entity draft stay pageable, with filte
   assert.equal(await p.getByRole('checkbox',{name:'Включить',exact:true}).isChecked(),false);
   assert.equal(await p.getByRole('checkbox',{name:'Выключить',exact:true}).isChecked(),false);
   await p.getByRole('checkbox',{name:'Выключить',exact:true}).check();
+  await entitySearch.fill('switch.scale_0099');
+  await p.locator('#allEntities').click();
+  await p.getByRole('checkbox',{name:'Включить',exact:true}).check();
   await entitySearch.clear();
   await p.locator('#allEntities').click();
   await status.filter({hasText:'Выбрано: '+allEntities+' из '+allEntities}).waitFor();
@@ -202,10 +206,11 @@ test('thousand-device picker and thousand-entity draft stay pageable, with filte
   assert.equal(await p.getByRole('checkbox',{name:'Выключить',exact:true}).first().isChecked(),false);
   await p.locator('#saveDevice').click();
   await p.locator('#deviceDialog').waitFor({state:'hidden',timeout:15000});
-  const group=reg.list().rows.at(-1), set=group.members.find(m=>m.entity==='switch.scale_1050');
+  let group=reg.list().rows.at(-1);
+  const set=group.members.find(m=>m.entity==='switch.scale_1050');
   assert.equal(group.mode,'full');assert.equal(group.members.length,allEntities);
   assert.equal(checks.length,2*Math.ceil(allEntities/48));
-  assert.equal(group.members.filter(m=>m.commands.length).length,1);
+  assert.equal(group.members.filter(m=>m.commands.length).length,2);
   assert.deepEqual(set.commands,['turn_off']);
   assert.equal(set.room,room.label);
   assert.equal(reg.visible.size,allEntities);
@@ -215,5 +220,54 @@ test('thousand-device picker and thousand-entity draft stay pageable, with filte
   assert.equal(await card.getByRole('button',{name:'Проверить состояние',exact:true}).count(),32);
   await card.getByRole('button',{name:'Следующая страница выбранных сущностей'}).click();
   await card.getByText('switch.scale_0033',{exact:true}).waitFor();
+
+  // Remove a 99-entity filter match while on page two; the remaining 966 and
+  // their grants must survive the actual save, not just the checkbox redraw.
+  const outside=allEntities-99, select=p.locator('#allEntities'), clear=p.locator('#noEntities');
+  const btnNext=p.getByRole('button',{name:'Следующая страница сущностей',exact:true});
+  const edit=async()=>{
+    await card.getByRole('button',{name:'Настроить',exact:true}).click();
+    await status.filter({hasText:'из '+allEntities+' доступных'}).waitFor();
+  };
+  const submit=async()=>{
+    await p.locator('#saveDevice').click();
+    await p.locator('#deviceDialog').waitFor({state:'hidden',timeout:15000});
+  };
+  expectedRuntimeSize=39+allEntities;
+  await edit();
+  await entitySearch.fill('switch.scale_00');
+  await status.filter({hasText:'Найдено по поиску: 99.'}).waitFor();
+  await btnNext.click();
+  await clear.click();
+  await status.filter({hasText:'Выбрано: '+outside+' из '+allEntities}).waitFor();
+  await status.filter({hasText:'Выбрано вне поиска: '+outside+'.'}).waitFor();
+  assert.equal(await clear.isEnabled(),false);
+  assert.equal(await p.getByRole('checkbox',{name:/Сущность 0033/}).isChecked(),false);
+  await submit();
+  group=reg.list().rows.at(-1);
+  assert.equal(group.mode,'full');assert.equal(group.members.length,outside);
+  assert.equal(group.members.some(m=>m.entity.startsWith('switch.scale_00')),false);
+  assert.deepEqual(group.members.find(m=>m.entity==='switch.scale_1050').commands,['turn_off']);
+
+  // Selecting all matches from page two brings all 99 back, without restoring
+  // revoked commands, and doesn't disturb the explicitly saved hidden command.
+  expectedRuntimeSize=39+outside;
+  await edit();
+  await entitySearch.fill('несуществующая сущность');
+  assert.equal(await select.isEnabled(),false);assert.equal(await clear.isEnabled(),false);
+  await entitySearch.fill('switch.scale_00');await btnNext.click();
+  await select.click();
+  await status.filter({hasText:'Выбрано: '+allEntities+' из '+allEntities}).waitFor();
+  await entitySearch.fill('switch.scale_0099');
+  assert.equal(await p.getByRole('checkbox',{name:'Включить',exact:true}).isChecked(),false);
+  assert.equal(await p.getByRole('checkbox',{name:'Выключить',exact:true}).isChecked(),false);
+  await entitySearch.fill('switch.scale_1050');
+  assert.equal(await p.getByRole('checkbox',{name:'Выключить',exact:true}).isChecked(),true);
+  await submit();
+  group=reg.list().rows.at(-1);
+  assert.equal(group.mode,'full');assert.equal(group.members.length,allEntities);
+  assert.equal(group.members.filter(m=>m.commands.length).length,1);
+  assert.deepEqual(group.members.find(m=>m.entity==='switch.scale_0099').commands,[]);
+  assert.deepEqual(group.members.find(m=>m.entity==='switch.scale_1050').commands,['turn_off']);
   assert.deepEqual(errors,[]);
 });

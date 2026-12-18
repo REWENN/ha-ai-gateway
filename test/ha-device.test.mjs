@@ -4,6 +4,8 @@ import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Readable} from 'node:stream';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import {devices} from '../ai_gateway/devices.mjs';
 import {makeHandler,mcpHandler} from '../ai_gateway/server.mjs';
 import {bridge} from '../ai_gateway/bridge.mjs';
@@ -150,4 +152,43 @@ test('device registry discovery and typed entity calls use the paired worker, wi
   // Wake the long poll and resolve a final read using the short-circuit revision check.
   const ignored=read();admin('remove',{id:'desk'});
   await tail;assert.deepEqual((await ignored).issues,['HA_ENTITY_UNAVAILABLE']);
+});
+
+test('MCP finds only the backend-verified HA display name, independent of group and entity ID',async t=>{
+  let worker='old';
+  const entity='sensor.th_01', selected={key:k(2),entity,commands:[],entity_label:'Имя из браузера'};
+  const card={...form,label:'Климат',members:[selected]};
+  const {items,reg}=fixture(t,async q=>worker==='old'?{ok:true}:worker==='deny'?{ok:false}:
+    {ok:true,rows:q.members.map(m=>({key:m.key,entity:m.entity,room:null,
+      ...(worker==='new'?{entity_label:'Температура воздуха'}:{})}))});
+  const server=createServer((req,res)=>{
+    if(req.url.startsWith('/v1/catalog')){
+      req.socket.authorized=true;
+      return mcpHandler(items,[],null,()=>{},null,[],reg)(req,res);
+    }
+    return makeHandler(items,null,'ingress',()=>true,null,null,reg)(req,res);
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close());
+  const base='http://127.0.0.1:'+server.address().port;
+  const find=async name=>(await (await fetch(base+'/v1/catalog?'+new URLSearchParams({name}))).json()).targets;
+  const save=op=>fetch(base+'/v1/devices',{method:'POST',
+    headers:{'x-gateway-request':'1','x-remote-user-id':owner},
+    body:JSON.stringify({...card,op,rev:reg.list().rev})});
+  assert.equal((await save('add')).status,200);
+  assert.equal((await find(entity)).length,1);
+  assert.deepEqual(await find('из браузера'),[]);
+  assert.deepEqual(await find('Температура воздуха'),[]);
+  worker='new';
+  assert.equal((await save('edit')).status,200);
+  const hits=await find('температура воздуха');
+  assert.equal(hits[0].entity_label,'Температура воздуха');
+  assert.equal(hits[0].id,(await find('Климат'))[0].id);
+  assert.equal(hits[0].id,(await find(entity))[0].id);
+  assert.deepEqual(await find('из браузера'),[]);
+  worker='room-only';
+  assert.equal((await save('edit')).status,200);
+  assert.equal((await find('Температура воздуха')).length,1);
+  worker='deny';
+  assert.equal((await save('edit')).status,400);
+  assert.equal((await find('Температура воздуха')).length,1);
 });

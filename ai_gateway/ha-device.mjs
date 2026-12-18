@@ -22,7 +22,8 @@ export function normalizedGroup(d,stored=false){
        (m.commands.length && /^(binary_)?sensor\./.test(m.entity)))invalid('INVALID_SELECTION');
     keys.add(m.key);entities.add(m.entity);
     const room=stored?roomLabel(m.room):undefined;
-    return {key:m.key,entity:m.entity,commands:[...m.commands],...(room?{room}:{})};
+    const entity_label=stored?roomLabel(m.entity_label):undefined;
+    return {key:m.key,entity:m.entity,commands:[...m.commands],...(room?{room}:{}),...(entity_label?{entity_label}:{})};
   });
 }
 export function memberId(group,key){
@@ -34,7 +35,7 @@ export function expandGroup(d){
     // A selected sensor stays a sensor in any card mode; it has no write commands.
     const mode=m.commands.length?d.mode:'read';
     return {id:memberId(d.id,m.key),type:'native',managed:true,label:m.entity,group:d.id,group_label:d.label,
-      ...(m.room?{room:m.room}:{}),device:d.device,key:m.key,
+      ...(m.room?{room:m.room}:{}),...(m.entity_label?{entity_label:m.entity_label}:{}),device:d.device,key:m.key,
       entity:m.entity,revision:d.rev,mode,actions:['state'],
       changes:m.commands.length?{commands:m.commands,files:[]}:undefined};
   });

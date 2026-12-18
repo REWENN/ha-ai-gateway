@@ -135,8 +135,10 @@ function normalize(input,old,rooms){
       // Only verified entries supply room names. A v1 worker without room metadata
       // does not erase the last verified room for the same immutable association.
       const prior=previous.get(m.key);
-      const room=rooms?.has(m.key)?rooms.get(m.key):prior?.entity===m.entity?prior.room:undefined;
-      return {...m,...(room?{room}:{})};
+      const same=prior?.entity===m.entity?prior:undefined, verified=rooms?.get(m.key);
+      const room=verified?verified.room:same?.room;
+      const entity_label=verified&&Object.hasOwn(verified,'entity_label')?verified.entity_label:same?.entity_label;
+      return {...m,...(room?{room}:{}),...(entity_label?{entity_label}:{})};
     });
   }
   if(d.type==='ssh'){
@@ -165,7 +167,8 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
   const visible=new Map(), changeIds=[],legacy=new Map();
   let db=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{version:1,rows:[],overrides:[],home:'read',rev:randomUUID()};
   db.rev=randomUUID(); // Reject forms left open across restarts.
-  let homeRevision=randomUUID(), draft;
+  let homeRevision=randomUUID(), catalogRev=db.rev, draft;
+  const ddnsIds=new Set();
   const shell=sessions(root,items,visible,bridgeStatus,log,undefined,undefined,sourceDDNS.guard);
   const binding=t=>JSON.stringify([t.ssh.host,t.ssh.port,t.ssh.user,t.keyDir]);
   function getSlot(t){
@@ -220,16 +223,17 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     return {map,ids};
   }
   function apply(data,{map,ids}){
-    db=data;
-    items.clear(); visible.clear(); legacy.clear(); changeIds.length=0;
+    db=data;catalogRev=db.rev;
+    items.clear(); visible.clear(); legacy.clear(); ddnsIds.clear(); changeIds.length=0;
     const optedIn=new Set(raw.mcp_changes||[]);
     for(const [id,t] of map){
       items.set(id,t);
+      if(t.sourceDdns)ddnsIds.add(id);
       if(original.has(id))legacy.set(id,t);
       if(!ids.has(id))continue;
       const actions=diagnostics(t).filter(a=>t.actions.includes(a));
       const exposed={id,label:t.label,type:t.type,actions,mode:t.mode,
-        ...(t.group?{group:t.group,group_label:t.group_label}: {}),...(t.room?{room:t.room}:{})};
+        ...(t.group?{group:t.group,group_label:t.group_label}: {}),...(t.room?{room:t.room}:{}),...(t.entity_label?{entity_label:t.entity_label}:{})};
       if(t.changes && (t.managed || optedIn.has(id))){
         changeIds.push(id);
         exposed.changes={files:t.changes.files,commands:t.mode==='read'?[]:t.changes.commands};
@@ -266,12 +270,12 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       row.access=shell.info(row.id);
       if(!t.shared){
         row.shellKey=shell.publicKey(getSlot(t));
-        row.shellUser=row.access?.ssh_user??db.shellKeys?.find(k=>k.id===row.id)?.user??row.user;
+        row.shellUser=db.shellKeys?.find(k=>k.id===row.id)?.user??row.user;
       }
     }
-    return {rows,home:db.home,rev:db.rev,bridge:bridgeStatus(),history:shell.history};
+    return {rows,home:db.home,rev:db.rev,catalogRev,bridge:bridgeStatus(),history:shell.history};
   }
-  function update(input,rooms){
+  function update(input,rooms,compact=false){
     requireValue(input && input.rev===db.rev,'STALE');
     const data=structuredClone(db), {op,id}=input;
     const idx=data.rows.findIndex(t=>t.id===id),old=data.rows[idx];
@@ -284,7 +288,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
           input.user===undefined && input.secret===undefined,'DENIED');
         shell.open(id,undefined,input.minutes,target.ssh.user,undefined,true);
         db.rev=randomUUID();
-        return list();
+        return compact?status():list();
       }
       requireValue(input.auth!=='shared','DENIED');
       if(op==='unlock' && input.auth==='password'){
@@ -292,7 +296,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
         requireValue(typeof input.user==='string');
         shell.open(id,undefined,input.minutes,input.user,input.secret);
         db.rev=randomUUID();
-        return list();
+        return compact?status():list();
       }
       if(op==='prepare'){
         requireValue(!getSlot(target));
@@ -310,12 +314,12 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
           profile.user=input.user;
           data.rev=randomUUID();
           try{save(path,JSON.stringify(data))}catch{shell.stop(id);requireValue(false,'SAVE_FAILED')}
-          db=data;
+          db=data;catalogRev=db.rev;
         }
       }else shell.stop(id);
       if(op!=='prepare'){
         db.rev=randomUUID();
-        return list();
+        return compact?status():list();
       }
     }else if(op==='home'){
       requireValue(['full','approval','read'].includes(input.mode));
@@ -367,6 +371,18 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     if(old?.keyId && (op==='remove'||op==='edit' && row.keyId!==old.keyId))try{removeKeys(root,old)}catch{log({event:'key_cleanup_failed',id})}
     log({event:'device',op,id:op==='home'?'homeassistant':id,mode:input.mode,at:new Date().toISOString()});
     return list();
+  }
+  function status(){
+    // Only the owner sees these few live rows. Do not compile the device list, read public
+    // keys, load group members or include history on the heartbeat.
+    const rows=new Map(shell.activeRows().map(r=>[r.id,r]));
+    for(const id of ddnsIds){
+      const sourceStatus=sourceDDNS.summary(id);
+      if(!sourceStatus)continue;
+      const row=rows.get(id);
+      if(row)row.sourceStatus=sourceStatus;else rows.set(id,{id,sourceStatus});
+    }
+    return {rev:db.rev,catalogRev,bridge:bridgeStatus(),active:[...rows.values()]};
   }
   const owns=req=>Boolean(owner && req.headers['x-remote-user-id']===owner);
   async function inventory(req,send){
@@ -425,8 +441,9 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     const expected=new Map(members.map(m=>[m.key,m.entity])), out=new Map();
     for(const row of result.rows){
       requireValue(row&&expected.get(row.key)===row.entity&&expected.has(row.key)&&!out.has(row.key)&&
-        (row.room===null||typeof row.room==='string'),'REGISTRY_CHANGED');
-      out.set(row.key,roomLabel(row.room));
+        (row.room===null||typeof row.room==='string')&&
+        (!Object.hasOwn(row,'entity_label')||row.entity_label===null||typeof row.entity_label==='string'),'REGISTRY_CHANGED');
+      out.set(row.key,{room:roomLabel(row.room),...(Object.hasOwn(row,'entity_label')?{entity_label:roomLabel(row.entity_label)}:{})});
     }
     return out;
   }
@@ -472,6 +489,10 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
   async function handler(req,send){
     if(!owns(req))return send(403,{error:'OWNER_ONLY'});
     try{
+      if(req.url==='/v1/devices/status'||req.url==='/v1/devices/history'){
+        if(req.method!=='GET')return send(405,{error:'METHOD_NOT_ALLOWED'});
+        return send(200,req.url.endsWith('/status')?status():{history:shell.history});
+      }
       if(req.method==='GET')return send(200,list());
       requireValue(req.method==='POST' && req.headers['x-gateway-request']==='1' && !req.headers['transfer-encoding']);
       const length=Number(req.headers['content-length']);
@@ -517,9 +538,9 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
         return send(200,update(input,rooms));
       }
       requireValue(bytes<=16384,'PAYLOAD_TOO_LARGE');
-      return send(200,update(input));
+      return send(200,update(input,undefined,req.headers['x-gateway-status-only']==='1'));
     }catch(e){send(({PAYLOAD_TOO_LARGE:413,REGISTRY_UNAVAILABLE:503,GROUP_SAVE_BUSY:409})[e.reason]||400,
       {error:e.reason||'INVALID_DEVICE'})}
   }
-  return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,sourceDDNS,get home(){return db.home},get homeRevision(){return homeRevision},get catalogRevision(){return db.rev}};
+  return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,sourceDDNS,get home(){return db.home},get homeRevision(){return homeRevision},get catalogRevision(){return catalogRev}};
 }

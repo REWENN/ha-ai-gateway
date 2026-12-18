@@ -158,6 +158,14 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
       return {id,request,kind,...result};
     }finally{busy.delete(id)}
   }
-  return {prepare,drop,publicKey,open,stop,info,execute,check,history,
+  function activeRows(){
+    const rows=[];
+    for(const id of live.keys()){
+      const access=info(id);
+      if(access)rows.push({id,access});
+    }
+    return rows;
+  }
+  return {prepare,drop,publicKey,open,stop,info,activeRows,execute,check,history,
     closeAll(){for(const id of live.keys())stop(id,'disabled')}};
 }

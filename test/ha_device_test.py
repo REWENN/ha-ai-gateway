@@ -144,15 +144,29 @@ class RegistryTest(unittest.IsolatedAsyncioTestCase):
         member = self.rows["sensor.temperature"]
         grants = [{"key": member.id, "entity": member.entity_id, "control": False}]
         self.assertEqual(await self.job("verify", members=grants), {"ok": True})  # earlier app format
+        member.name = "Температура воздуха"
         result = await self.job("verify", members=grants, include_room=True)
         self.assertEqual(result, {"ok": True, "rows": [
-            {"key": member.id, "entity": member.entity_id, "room": "Прихожая"}
+            {"key": member.id, "entity": member.entity_id, "room": "Прихожая", "entity_label": "Температура воздуха"}
         ]})
         member.area_id = None
         self.assertEqual((await self.job("verify", members=grants, include_room=True))["rows"][0]["room"], "Кабинет")
         denied = await self.job("verify", members=grants * 49, include_room=True)
         self.assertFalse(denied["ok"])
         self.assertFalse((await self.job("verify", members=grants*129))["ok"])
+
+    async def test_display_name_falls_back_to_authorized_ha_state_only(self):
+        sensor = self.rows["sensor.temperature"]
+        self.states[sensor.entity_id].attributes["friendly_name"] = "Температура воздуха"
+        state_only = {"key": sensor.id, "entity": sensor.entity_id, "control": False}
+        reply = await self.job("verify", members=[state_only], include_room=True)
+        self.assertEqual(reply["rows"][0]["entity_label"], "Температура воздуха")
+        self.assertNotIn("secret", json.dumps(reply))
+        private = self.rows["switch.private"]
+        self.states[private.entity_id].attributes["friendly_name"] = "Нельзя раскрывать"
+        denied = await self.job("verify", members=[{"key": private.id, "entity": private.entity_id}], include_room=True)
+        self.assertEqual(denied, {"ok": False})
+        self.assertNotIn(private.entity_id, self.read_states)
 
     async def test_discovery_and_dispatch_validate_exact_saved_binding(self):
         row = self.rows["light.desk"]

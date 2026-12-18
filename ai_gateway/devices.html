@@ -100,7 +100,8 @@
 <div class="actions" id="registryMemberPaging"></div>
 <p class="muted note" id="registrySaveStatus" role="status"></p>
 <div id="registryMembers"></div>
-<small>«Выбрать все» отмечает поддерживаемые сущности из результатов поиска на всех страницах, но не отмечает команды. Команды отмечаются отдельно. В режиме «Только чтение» они не выполняются. Новые сущности автоматически не добавляются.</small>
+<small>«Выбрать все» и «Снять выбор» действуют на все страницы результатов поиска. Без поиска они действуют на весь список. Выбор и команды вне результатов не меняются.</small>
+<small>Команды отмечаются отдельно. В режиме «Только чтение» они не выполняются. Новые сущности автоматически не добавляются.</small>
 <small>Состояния показаны на момент загрузки. Чтобы их обновить, нажмите «Обновить список».</small></fieldset>
 <label data-show="api">Путь проверки GET<input name="path" required placeholder="/health" maxlength="201"><small>Только адрес для чтения. Проверяются код ответа и TLS. Перенаправления отключены, тело не передаётся.</small></label>
 <div class="cols">
@@ -264,7 +265,8 @@ function drawMembers(focus){
   pageControls($('registryMemberPaging'),view,'сущностей',p=>{memberPage=p;drawMembers()});
   $('registryEntityFilter').hidden=!registryReady||!memberRows.length;
   $('allEntities').disabled=!registryReady||!filtered.some(r=>r.supported);
-  $('noEntities').disabled=!selection.size;
+  const selectedInFilter=filtered.reduce((n,r)=>n+(r.supported&&selection.has(r.key)?1:0),0);
+  $('noEntities').disabled=!registryReady||!selectedInFilter;
   const read=el('mode').value==='read';
   for(const row of view.rows){
     const sel=selection.get(row.key), line=make(box,'div','','note registry-entity');
@@ -286,7 +288,8 @@ function drawMembers(focus){
     }
   }
   if(registryReady){
-    const found=entitySearch.value.trim()?' Найдено по поиску: '+filtered.length+'.':'';
+    const found=entitySearch.value.trim()?' Найдено по поиску: '+filtered.length+
+      '. Выбрано вне поиска: '+(selection.size-selectedInFilter)+'.':'';
     const bulk=selection.size>48?' Список будет проверен по частям. До завершения доступ не изменится.':'';
     registryStatus.textContent='Выбрано: '+selection.size+' из '+memberRows.filter(x=>x.supported).length+' доступных.'+found+bulk+registryNotice;
   }
@@ -340,8 +343,18 @@ rd.onchange=e=>{
   }
   memberPage=0;entitySearch.value='';loadMembers();
 };
-$('allEntities').onclick=()=>{for(const r of filteredMembers())if(r.supported&&!selection.has(r.key))selectMember(r);drawMembers()};
-$('noEntities').onclick=()=>{selection.clear();drawMembers()};
+function selectFiltered(checked){
+  if(!registryReady)return;
+  // Both actions use the entire filtered result, not just the rendered page.
+  for(const row of filteredMembers()){
+    if(!row.supported)continue;
+    if(!checked)selection.delete(row.key);
+    else if(!selection.has(row.key))selectMember(row);
+  }
+  drawMembers();
+}
+$('allEntities').onclick=()=>selectFiltered(true);
+$('noEntities').onclick=()=>selectFiltered(false);
 $('refreshRegistry').onclick=()=>loadDevices(registryReady?rd.value:registryDraft.device,
   registryReady?[...selection.values()]:registryDraft.members);
 function renderFields(){
@@ -455,10 +468,22 @@ function open(d,isHome=false){
   renderFields();dialog.showModal();
   if(d?.type==='ha_device')loadDevices(d.device,d.members);
 }
+let panelWrites=0,writeEpoch=0;
 async function request(data){
-  const r=await fetch('./v1/devices',data?{method:'POST',headers:{'X-Gateway-Request':'1','Content-Type':'application/json'},body:JSON.stringify(data)}:{cache:'no-store'});
-  const j=await r.json();if(!r.ok)throw Object.assign(Error(msg[j.error]||'Проверьте ID, адрес, права и разрешённые операции.'),{reason:j.error});
-  return j;
+  const compact=data&&['unlock','lock'].includes(data.op);
+  if(data){panelWrites++;writeEpoch++}
+  try{
+    const options=data?{method:'POST',headers:{'X-Gateway-Request':'1','Content-Type':'application/json',
+      ...(compact?{'X-Gateway-Status-Only':'1'}:{})},body:JSON.stringify(data)}:{cache:'no-store'};
+    const r=await fetch('./v1/devices',options);
+    const j=await r.json();if(!r.ok)throw Object.assign(Error(msg[j.error]||'Проверьте ID, адрес, права и разрешённые операции.'),{reason:j.error});
+    if(compact&&validStatus(j)){
+      // Opening/closing a session usually does not change any static card data.
+      if(j.catalogRev!==db.catalogRev)return await request();
+      mergeStatus(j);return db;
+    }
+    return j;
+  }finally{if(data)panelWrites--}
 }
 async function save(data){
   $('saveDevice').disabled=true;$('removeDevice').disabled=true;
@@ -568,7 +593,10 @@ function journal(events){
   }
 }
 $('reloadAudit').onclick=async()=>{
-  try{journal((await request()).history)}catch{$('events').textContent='Ошибка чтения журнала'}
+  try{
+    const reply=await ownerSnapshot('./v1/devices/history');
+    db.history=reply.history;journal(db.history);
+  }catch{$('events').textContent='Ошибка чтения журнала'}
 };
 const sourceLabels={verified:'Совпадает',mismatch:'Не совпадает',rotated:'Адрес ключа обновлён',unchanged:'Адрес ключа не изменился',
   pending:'Ожидается подтверждение нового SSH-входа',DNS_MISMATCH:'DDNS не совпадает с исходящим IP',
@@ -635,7 +663,7 @@ wizardDone.onclick=()=>{
   el('sourcePort').value=value.port;el('sourceInterval').value=value.interval;renderFields();
 };
 
-let refresh;const sourceViews=new Map(),expandedSources=new Set();
+const sourceViews=new Map(),expandedSources=new Set();
 function paintBridgeCompatibility(info){
   const node=$('bridgeCompatibility');
   if(!node)return;
@@ -651,30 +679,74 @@ function paintBridgeCompatibility(info){
     node.textContent=label+versions+'. '+group+' Обновите обе части до одной версии. Обычные проверки остаются доступны.';
   }
 }
-function paint(saved){
-  clearTimeout(refresh);sourceViews.clear();
-  journal(db.history||[]);
-  $('onboard').hidden=db.rows.length!==0;
-  scheduleRefresh();
-  function scheduleRefresh(){
-    refresh=setTimeout(async()=>{
-      if(dialog.open||wizard.open||document.hidden){scheduleRefresh();return}
-      try{
-        const latest=await request();
-        if(dialog.open||wizard.open){scheduleRefresh();return}
-        const snapshot=d=>JSON.stringify([d.rev,d.bridge,d.rows.map(r=>r.access?.session)]);
-        if(snapshot(db)!==snapshot(latest)){db=latest;paint();return}
-        // DDNS status refreshes even on a card without an SSH session, without closing its details.
-        db=latest;
-        for(const row of db.rows)if(sourceViews.has(row.id))showSource(sourceViews.get(row.id),row.sourceStatus);
-      }catch{$('policyInfo').textContent='Обновите страницу для проверки прав.'}
-      scheduleRefresh();
-    },10000);
-  }
-  const list=$('devicesList');list.replaceChildren();$('addDevice').hidden=false;
+const sshRows=new Map();let indexedRows,statusError=false;
+function policyInfo(){
   paintBridgeCompatibility(db.bridge.compatibility);
   const entities=db.rows.reduce((n,d)=>n+(d.members?.length??(d.type==='native'?1:0)),0);
   $('policyInfo').textContent='Полный доступ в интеграции · '+(!db.bridge.online?'связь с HA не подтверждена':db.bridge.master?'включён':'выключен')+' · Подключено: '+db.rows.length+' · Сущности HA: '+entities;
+}
+async function ownerSnapshot(url){
+  const res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout?.(8000)});
+  if(!res.ok)throw Error('UNAVAILABLE');
+  return res.json();
+}
+function validStatus(s){
+  return typeof s?.rev==='string'&&typeof s.catalogRev==='string'&&s.bridge&&Array.isArray(s.active);
+}
+function mergeStatus(s){
+  const reported=new Map(s.active.map(r=>[r.id,r]));
+  let redraw=JSON.stringify(db.bridge)!==JSON.stringify(s.bridge);
+  db.bridge=s.bridge;db.rev=s.rev;
+  for(const [id,row] of sshRows){
+    const next=reported.get(id);
+    if(row.access?.session!==next?.access?.session)redraw=true;
+    row.access=next?.access;
+    if(!row.sourceStatus?.at||!next?.sourceStatus?.at||row.sourceStatus.at<=next.sourceStatus.at)
+      row.sourceStatus=next?.sourceStatus;
+  }
+  return redraw;
+}
+function applyStatus(s){
+  if(mergeStatus(s))paint();
+  else{
+    if(statusError)policyInfo();
+    for(const [id,note] of sourceViews)showSource(note,sshRows.get(id)?.sourceStatus);
+  }
+  statusError=false;
+}
+function scheduleStatus(){
+  setTimeout(async()=>{
+    // Use this same one-shot loop when filtering or painting the cards. One request at a
+    // time, and don't land a stale callback on a form or on a newer action response.
+    const current=db,epoch=writeEpoch;
+    const fresh=()=>current===db&&epoch===writeEpoch&&!panelWrites&&!dialog.open&&!wizard.open&&!document.hidden;
+    try{
+      if(!current||!fresh())return;
+      const s=await ownerSnapshot('./v1/devices/status');
+      if(!fresh())return;
+      if(!validStatus(s))throw Error('UNAVAILABLE');
+      if(s.catalogRev!==current.catalogRev){
+        const latest=await request();
+        if(!fresh())return;
+        db=latest;statusError=false;paint();
+      }else applyStatus(s);
+    }catch{
+      if(fresh()){
+        statusError=true;$('policyInfo').textContent='Не удалось обновить статус. Следующая проверка через 10 секунд.';
+      }
+    }finally{scheduleStatus()}
+  },10000);
+}
+function paint(saved){
+  sourceViews.clear();
+  if(indexedRows!==db.rows){
+    indexedRows=db.rows;sshRows.clear();
+    for(const row of indexedRows)if(row.type==='ssh')sshRows.set(row.id,row);
+  }
+  journal(db.history||[]);
+  $('onboard').hidden=db.rows.length!==0;
+  const list=$('devicesList');list.replaceChildren();$('addDevice').hidden=false;
+  policyInfo();
   $('savedFilter').hidden=db.rows.length===0;
   let listed=db.rows.filter(d=>nameKey([d.label,d.id,d.host,d.entity].filter(Boolean).join(' ')).includes(nameKey(savedSearch.value.trim())));
   if(saved){
@@ -721,7 +793,11 @@ function paint(saved){
         const b=make(box,'button',title,'small');b.onclick=async()=>{
           if(op==='source-sync'&&!confirm('Проверить новый SSH-вход и обновить только выделенный ключ?'))return;
           b.disabled=true;
-          try{showSource(note,await sourceAction(d,op))}
+          try{
+            const result=await sourceAction(d,op);
+            if(result.at)d.sourceStatus=result;
+            showSource(note,result);
+          }
           catch{note.textContent='Не удалось получить результат'}finally{b.disabled=false}
         };
       }
@@ -805,6 +881,6 @@ form.onchange=e=>{
 };
 el('entity').oninput=renderFields;
 el('shellUser').oninput=()=>{el('shellPassword').value='';el('agree').checked=false;renderFields()};
-request().then(j=>{db=j;paint()}).catch(()=>{$('policyInfo').textContent='Управление устройствами доступно только назначенному владельцу HA.';$('fallback').hidden=false});
+request().then(j=>{db=j;paint();scheduleStatus()}).catch(()=>{$('policyInfo').textContent='Управление устройствами доступно только назначенному владельцу HA.';$('fallback').hidden=false});
 })();
 </script>

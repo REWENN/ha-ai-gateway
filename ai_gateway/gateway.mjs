@@ -96,7 +96,7 @@ export function catalogPage(items,params,revision=''){
     const part=(x,q)=>typeof x==='string'&&normalize(x).includes(q);
     const kind=catalogType(t);
     return (!filters.id||t.id===filters.id)&&(!filters.type||kind===filters.type)&&
-      (!filters.name||[t.label,t.id,t.group_label].some(x=>part(x,filters.name)))&&
+      (!filters.name||[t.label,t.id,t.group_label,t.entity_label].some(x=>part(x,filters.name)))&&
       (!filters.room||part(t.room,filters.room));
   };
   const page=[];
@@ -112,7 +112,8 @@ export function catalogPage(items,params,revision=''){
   return {protocol:1,targets:catalog(new Map(page.map(t=>[t.id,t]))).map((row,i)=>{
     const t=page[i];
     return {...row,label:row.label??row.id,type:catalogType(t),
-      ...(typeof t.room==='string'&&t.room.length<=100?{room:t.room}:{})};
+      ...(typeof t.room==='string'&&t.room.length<=100?{room:t.room}:{}),
+      ...(typeof t.entity_label==='string'&&t.entity_label.length<=100?{entity_label:t.entity_label}:{})};
   }),next_cursor:more?signature+'.'+page.at(-1).id:null};
 }
 export function analyzePilot(data, now = Date.now()) {

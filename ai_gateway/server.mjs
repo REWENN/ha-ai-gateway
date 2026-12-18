@@ -20,7 +20,7 @@ export function makeHandler(items, execute, source, allowed, page, requests,regi
     };
     if (!allowed(req)) return send(403,{error:'forbidden'});
     if(registry && source==='ingress' && req.url.startsWith('/v1/ha-registry'))return registry.inventory(req,send);
-    if(registry && source==='ingress' && req.url==='/v1/devices')return registry.handler(req,send);
+    if(registry && source==='ingress' && ['/v1/devices','/v1/devices/status','/v1/devices/history'].includes(req.url))return registry.handler(req,send);
     if(registry && source==='mcp' && req.url==='/v1/home' && req.method==='GET')return send(200,{mode:registry.home,revision:registry.homeRevision});
     if(link && source==='mcp' && req.url==='/v1/bridge')return link.handler(req,send);
     if (requests && req.url.startsWith('/v1/requests'))return requests(req,source,send);

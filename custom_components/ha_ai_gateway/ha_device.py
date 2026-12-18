@@ -62,6 +62,10 @@ def _room(ar, area_id):
     return {"key": area.id, "label": area.name[:80]} if area else None
 
 
+def _entity_label(entity):
+    return " ".join((entity.name or entity.original_name or entity.entity_id)[:80].split())
+
+
 def _snapshot(hass, entity):
     state = hass.states.get(entity)
     if state is None:
@@ -127,7 +131,7 @@ async def registry_job(hass, entry, job):
 
         def entity_row(e):
             supported = e.disabled_by is None and bool(ENTITY.fullmatch(e.entity_id))
-            return {"key": e.id, "entity": e.entity_id, "label": (e.name or e.original_name or e.entity_id)[:80],
+            return {"key": e.id, "entity": e.entity_id, "label": _entity_label(e),
                     "supported": supported, "control": supported and e.entity_id.split(".")[0] in WRITABLE
                     and can(e.entity_id, "control"), "room": entity_room(e, area),
                     **(_snapshot(hass, e.entity_id) if supported else {})}
@@ -159,6 +163,23 @@ async def registry_job(hass, entry, job):
                 e = er.async_get(m["entity"])
                 area = effective(hass, e) if effective else e.area_id or inherited
                 room = _room(ar, area)
-                checked.append({"key": m["key"], "entity": m["entity"], "room": room["label"] if room else None})
+                row = {"key": m["key"], "entity": m["entity"], "room": room["label"] if room else None}
+                label = _entity_label(e)
+                if not label or label == e.entity_id:
+                    # Some integrations supply a display name only on the HA state. Look
+                    # it up last and only for this already verified, readable selection.
+                    state = hass.states.get(e.entity_id)
+                    display = state.attributes.get("friendly_name") if state else None
+                    if isinstance(display, str) and display.strip():
+                        label = " ".join(display[:80].split())
+                if label and label != e.entity_id:
+                    row["entity_label"] = label
+                    # Keep 48 worst-case Unicode rows under the legacy 64 KiB bridge envelope.
+                    while len(json.dumps(row)) > 1250 and row["entity_label"]:
+                        row["entity_label"] = row["entity_label"][:-1]
+                    row["entity_label"] = row["entity_label"].rstrip() or None
+                else:
+                    row["entity_label"] = None
+                checked.append(row)
         return {"ok": True, **({"rows": checked} if include_room else {})}
     return {"ok": False}
