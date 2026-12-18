@@ -191,7 +191,8 @@ KbdInteractiveAuthentication no
         """
         r=json.loads(run("node","--input-type=module","-e",js,self.d,self.sshport,self.user,cwd=HERE).stdout)
         self.assertEqual(r["d"]["issues"],[])
-        self.assertEqual(r["r"],{"state":"failed","exit":84,"stdout":"normal stdout","stderr":"normal stderr"})
+        self.assertTrue(r["r"].pop("stderr").endswith("normal stderr"))
+        self.assertEqual(r["r"],{"state":"failed","exit":84,"stdout":"normal stdout"})
         self.assertEqual(r["u"],{"state":"unknown","error":"VERIFY_MANUALLY"})
         self.assertNotIn("haig-proof",json.dumps(r))
 

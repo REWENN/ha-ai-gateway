@@ -67,7 +67,7 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
               behavior==='ddns-84'?84:0);
           }else{
             stream.on('data',()=>{});
-            stream.on('end',()=>write('ordinary output\n',84));
+            stream.on('end',()=>{stream.stderr.write('ordinary error stream\n');write('ordinary output\n',84)});
           }
           return;
         }
@@ -220,7 +220,10 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
       assert.deepEqual(await remote(target,dir,payload),{error:'COMMAND_FAILED'});
       await assert.rejects(runSSH(target,'disk',{dir}),{code:'SSH_APPLICATION',exit:84,output:'real diagnostic output'});
       const shell=await runCommand(target,join(dir,'lab.key'),'id -un',new AbortController().signal,5000);
-      assert.deepEqual(shell,{state:'failed',exit:84,stdout:'ordinary output\n',stderr:''});
+      const {stderr,...commandResult}=shell;
+      assert.deepEqual(commandResult,{state:'failed',exit:84,stdout:'ordinary output\n'});
+      // A newer OpenSSH client may prepend transport notices to the fixture's genuine stderr.
+      assert.match(stderr,/(?:^|\n)ordinary error stream\n/);
       behavior='ddns-no-footer';
       await assert.rejects(remote(target,dir,payload),{code:'SSH_DDNS_PROTOCOL'});
       assert.deepEqual(await runCommand(target,join(dir,'lab.key'),'id -un',new AbortController().signal,5000),
