@@ -64,8 +64,8 @@ export function diagnostics(t) {
   return [...(t.ssh?.actions ?? []), ...(t.https ? ['https'] : [])];
 }
 export function catalog(items) {
-  return Array.from(items.values(), ({id,actions,changes,label,type,mode}) => ({
-    id,actions,...(changes?{changes}:{}),...(label?{label,type,mode}:{})
+  return Array.from(items.values(), ({id,actions,changes,label,type,mode,group}) => ({
+    id,actions,...(group?{group}:{}),...(changes?{changes}:{}),...(label?{label,type,mode}:{})
   }));
 }
 export function analyzePilot(data, now = Date.now()) {

@@ -94,7 +94,8 @@ class GatewayTool(llm.Tool):
             ) as response:
                 if response.status not in (200, 400, 403, 404, 409, 413, 429, 502):
                     raise ValueError
-                if not 0 < (response.content_length or 0) <= 65536:
+                limit = 262144 if path == "/targets" else 65536
+                if not 0 < (response.content_length or 0) <= limit:
                     raise ValueError
                 data = await response.json()
                 if method == "GET" and isinstance(data, list):
@@ -407,6 +408,11 @@ async def _entity_action(hass, entry, job):
         return {"ok": False}
     if job["direct"] and not (job["mode"] == "full" and user.is_admin and entry.options.get("full_access") is True):
         return {"ok": False}
+    if "device" in job or "key" in job:
+        from .ha_device import bound_entity
+
+        if not bound_entity(hass, job.get("device"), {"entity": entity, "key": job.get("key")}):
+            return {"ok": False}
     state = hass.states.get(entity)
     if state is None:
         return {"ok": False}
@@ -438,7 +444,11 @@ async def _worker(hass, entry, tls, key, home_calls):
             if not job:
                 continue
             try:
-                if job.get("action") == "admin":
+                if job.get("action") == "registry":
+                    from .ha_device import registry_job
+
+                    outcome = await registry_job(hass, entry, job)
+                elif job.get("action") == "admin":
                     outcome = await home_calls.approved(hass, job)
                 else:
                     outcome = await _entity_action(hass, entry, job)

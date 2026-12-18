@@ -192,6 +192,46 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await gw._entity_action(self.hass, self.entry, job))["ok"])
         self.assertEqual(self.calls, [("switch", "turn_on", {"entity_id": "switch.lab"}, "alice")])
 
+    async def test_grouped_entity_rechecks_ha_user_global_switch_and_registry(self):
+        dev, key = "a" * 32, "b" * 32
+        row = NS(entity_id="light.desk", id=key, device_id=dev, disabled_by=None)
+        entity_spec = importlib.util.spec_from_file_location("registry_action_fixture", path.with_name("ha_device.py"))
+        worker = importlib.util.module_from_spec(entity_spec)
+        entity_spec.loader.exec_module(worker)
+        self.enterContext(patch.dict(sys.modules, {
+            "homeassistant.core": NS(Context=NS), "gateway_test.ha_device": worker,
+            "homeassistant.helpers": NS(
+                device_registry=NS(async_get=lambda _: NS(async_get=lambda d: NS(disabled_by=None) if d == dev else None)),
+                entity_registry=NS(async_get=lambda _: NS(async_get=lambda e: row if e == row.entity_id else None))),
+        }))
+        self.hass.states = NS(get=lambda _: NS(state="on", attributes={}))
+        self.user.id = "alice"
+        self.user.permissions = NS(check_entity=lambda entity, key: True)
+
+        async def service(domain, action, data, **kwargs):
+            self.calls.append((domain, action, data, kwargs["context"].user_id))
+
+        self.hass.services = NS(async_call=service)
+        job = dict(action="turn_on", entity=row.entity_id, key=key, device=dev, direct=True, mode="full")
+
+        async def ok(**changes):
+            return (await gw._entity_action(self.hass, self.entry, {**job, **changes}))["ok"]
+
+        self.assertFalse(await ok())  # global access disabled
+        self.assertTrue(await ok(action="state", direct=False, mode="read"))
+        self.entry.options["full_access"] = True
+        self.user.is_admin = False
+        self.assertFalse(await ok())
+        self.user.is_admin = True
+        self.assertTrue(await ok())
+        row.id = "c" * 32
+        self.assertFalse(await ok(direct=False, mode="approval"))
+        self.assertFalse(await ok(action="state", direct=False, mode="read"))
+        row.id = key
+        self.user.permissions.check_entity = lambda _, p: p == "read"
+        self.assertFalse(await ok())
+        self.assertEqual(self.calls, [("light", "turn_on", {"entity_id": row.entity_id}, "alice")])
+
     async def test_no_direct_execution_by_default(self):
         tool = gw.ExecuteTool(None, self.entry, "key")
         args = NS(tool_args={"target": "lab", "kind": "command", "name": "backup"})

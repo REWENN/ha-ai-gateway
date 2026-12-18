@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Readable} from 'node:stream';
+import {devices} from '../ai_gateway/devices.mjs';
+import {makeHandler,mcpHandler} from '../ai_gateway/server.mjs';
+import {bridge} from '../ai_gateway/bridge.mjs';
+import {changes} from '../ai_gateway/changes.mjs';
+import {memberId} from '../ai_gateway/ha-device.mjs';
+
+const owner='a'.repeat(32),device='b'.repeat(32),pw='c'.repeat(64),raw={targets:[],approver_id:owner};
+const k=i=>i.toString(16).padStart(32,'0');
+const lamp={key:k(1),entity:'light.desk',commands:['turn_on','turn_off']},
+      temp={key:k(2),entity:'sensor.desk_temperature',commands:[]};
+const form={id:'desk',label:'Стол',type:'ha_device',device,mode:'approval',actions:['state'],commands:[],files:[],members:[lamp,temp]};
+function req(url,body,user=owner,method=body?'POST':'GET'){
+  const b=Buffer.from(body?JSON.stringify(body):'');
+  return Object.assign(Readable.from([b]),{url,method,headers:{'content-length':b.length,'x-remote-user-id':user,
+    'x-gateway-request':'1',authorization:'Bearer '+pw},socket:{authorized:true}});
+}
+function fixture(t,discover=async()=>({ok:true})){
+  const root=mkdtempSync(join(tmpdir(),'haig-device-group-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const items=new Map(), reg=devices(raw,items,root,()=>{},()=>({online:true}),discover);
+  const admin=(op,x)=>reg.update({...x,op,rev:reg.list().rev});
+  return {items,reg,root,admin};
+}
+test('device groups materialize only selected members, retain IDs and invalidate approvals on edits',async t=>{
+  const {items,reg,root,admin}=fixture(t),id=memberId('desk',lamp.key);
+  admin('add',form);
+  assert.equal(reg.list().rows.length,1);assert.equal(items.has('desk'),false);
+  assert.deepEqual(reg.list().rows[0].members.map(m=>m.target),[id,memberId('desk',temp.key)]);
+  assert.equal(items.get(id).mode,'approval');assert.equal(items.get(memberId('desk',temp.key)).mode,'read');
+  assert.equal(reg.legacy.size,0);
+  assert.equal(devices(raw,new Map(),root,()=>{}).visible.has(id),true);
+  assert.throws(()=>admin('add',{...form,id:'other'}),/DUPLICATE/);
+  assert.throws(()=>admin('add',{...form,id:'other',device:'f'.repeat(32)}),/DUPLICATE/);
+  assert.throws(()=>admin('add',{...form,type:'native',id:'manual',entity:lamp.entity}),/DUPLICATE|INVALID_DEVICE/);
+  assert.throws(()=>admin('edit',{...form,members:[{...temp,commands:['turn_off']}]}),/INVALID_SELECTION/);
+  const code=await new Promise(resolve=>mcpHandler(items,[],null,()=>{},null,[],reg)(req('/v1/targets'),{
+    setHeader(){},writeHead(){},end(s){resolve(JSON.parse(s))}}));
+  assert.equal(code.length,2);
+  assert.deepEqual(code.find(t=>t.id===id).changes.commands,['turn_on','turn_off']);
+  assert.ok(code.every(t=>t.group==='desk'));
+
+  let called=0;
+  const requests=changes(items,owner,async(t,p)=>p.phase==='preview'?{detail:t.entity,digest:'f'.repeat(64)}:
+    (++called,{applied:true}),()=>{},Date.now,reg.changeIds,pw);
+  async function call(path,body,source='mcp',method){
+    let result;await requests(req('/v1/requests'+path,body,owner,method),source,(code,data)=>result={code,...data});
+    return result;
+  }
+  const op={id,kind:'command',name:'turn_on'};
+  assert.equal((await call('/execute',op)).code,403);
+  const pending=await call('',op);assert.equal(pending.state,'pending');
+  assert.equal((await call('/'+pending.request+'/approve',undefined,'ingress','POST')).state,'applied');
+  assert.equal(called,1);
+  const stale=await call('',op);
+  admin('edit',{...form,mode:'full',members:[{...lamp,commands:['turn_off']}]});
+  assert.equal(id,reg.list().rows[0].members[0].target);
+  assert.equal((await call('/'+stale.request+'/approve',undefined,'ingress','POST')).error,'STALE');
+  assert.equal((await call('/execute',op)).code,403);
+  assert.equal((await call('/execute',{...op,name:'turn_off'})).state,'applied');
+  admin('edit',{...form,mode:'read'});assert.deepEqual(reg.visible.get(id).changes.commands,[]);
+  assert.equal((await call('',op)).code,403);assert.equal(called,2);
+  admin('remove',{id:'desk'});assert.equal(reg.visible.size,0);assert.equal(items.size,0);
+});
+test('inventory is owner-only and grants are validated before saving against current HA membership',async t=>{
+  let seen=[],valid=false;
+  const {reg,items}=fixture(t,async q=>{
+    seen.push(q);
+    return q.view==='verify'?{ok:valid}:{ok:true,rows:[{key:k(1)}],next:null};
+  });
+  const h=makeHandler(items,null,'ingress',()=>true,null,null,reg);
+  async function invoke(path,body,user){
+    let code,bodyOut;
+    await h(req(path,body,user),{setHeader(){},writeHead(s){code=s},end(body){bodyOut=JSON.parse(body)}});
+    return [code,bodyOut];
+  }
+  assert.equal((await invoke('/v1/ha-registry',null,'not-owner'))[0],403);
+  assert.equal((await invoke('/v1/ha-registry/not-a-device'))[0],400);
+  assert.deepEqual(seen,[]);
+  assert.equal((await invoke('/v1/ha-registry/'+device+'?after='+k(1)))[0],200);
+  assert.deepEqual(seen.pop(),{view:'entities',device,cursor:k(1)});
+  const body={...form,op:'add',rev:reg.list().rev};
+  assert.equal((await invoke('/v1/devices',body))[1].error,'REGISTRY_CHANGED');
+  assert.equal(items.size,0);valid=true;
+  assert.equal((await invoke('/v1/devices',body))[0],200);
+  assert.deepEqual(seen.at(-1).members.map(m=>m.control),[true,false]);
+  let code;await mcpHandler(items,[],null,()=>{},null,[],reg)(req('/v1/ha-registry'),{
+    setHeader(){},writeHead(s){code=s},end(){}});assert.equal(code,404);
+});
+test('device registry discovery and typed entity calls use the paired worker, with stable identity',async t=>{
+  const {items,admin}=fixture(t);admin('add',form);
+  const b=bridge(items,pw),read=()=>b.run(items.get(memberId('desk',lamp.key)));
+  const poll=async body=>{
+    let answer;await b.handler(req('/v1/bridge',body),(_,data)=>answer=data);return answer;
+  };
+  const page=poll({initial:true,full:false});
+  await new Promise(resolve=>setImmediate(resolve)); // allow the first Core heartbeat to be parsed
+  const first=b.registry({view:'devices',cursor:''}),job=await page;
+  assert.equal(job.action,'registry');assert.equal(job.view,'devices');
+  const reading=read();
+  const next=await poll({result:{token:job.token,ok:true,rows:[{key:device}],next:null}});
+  assert.equal((await first).rows[0].key,device);
+  assert.equal(next.entity,lamp.entity);assert.equal(next.device,device);assert.equal(next.key,lamp.key);
+  const tail=poll({result:{token:next.token,ok:true,state:'off'}});
+  assert.equal((await reading).metrics.state,'off');
+  // Wake the long poll and resolve a final read using the short-circuit revision check.
+  const ignored=read();admin('remove',{id:'desk'});
+  await tail;assert.deepEqual((await ignored).issues,['HA_ENTITY_UNAVAILABLE']);
+});

@@ -16,7 +16,8 @@ export function bridge(items,key,onDisable=()=>{}){
       if(initial || !full || Date.now()-lastSeen>=40000)onDisable();
       lastSeen=Date.now(); master=full===true;
       const job=pending.get(result?.token);
-      if(job?.sent && job.valid)job.finish({ok:result.ok===true,unknown:result.unknown===true,
+      if(job?.sent && job.registry)job.finish(result.ok===true?{ok:true,rows:result.rows,next:result.next}:{ok:false});
+      else if(job?.sent && job.valid)job.finish({ok:result.ok===true,unknown:result.unknown===true,
         data:typeof result.data==='string' && result.data.length<=16384?result.data:undefined});
       else if(job?.sent)job.finish(result.ok===true?{ok:true,state:String(result.state).slice(0,200),
         unit:typeof result.unit==='string'?result.unit.slice(0,40):undefined}:{ok:false});
@@ -29,7 +30,7 @@ export function bridge(items,key,onDisable=()=>{}){
       }
       for(const j of pending.values()){
         if(j.sent)continue;
-        if(j.valid?!j.valid():items.get(j.target.id)?.revision!==j.target.revision){j.finish({ok:false});continue}
+        if(!j.registry && (j.valid?!j.valid():items.get(j.target.id)?.revision!==j.target.revision)){j.finish({ok:false});continue}
         j.sent=true;
         return send(200,j.payload);
       }
@@ -42,7 +43,18 @@ export function bridge(items,key,onDisable=()=>{}){
     const token=randomUUID();
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{pending.delete(token);reject(Error('TIMEOUT'))},17000);
-      pending.set(token,{target,payload:{token,action,entity:target.entity,mode:target.mode,direct},
+      pending.set(token,{target,payload:{token,action,entity:target.entity,mode:target.mode,direct,
+        ...(target.group?{device:target.device,key:target.key}:{})},
+        finish(result){clearTimeout(timer);pending.delete(token);resolve(result)}});
+      notify?.();
+    });
+  }
+  function registry(query){
+    if(!key||pending.size>=8||Date.now()-lastSeen>=40000)return Promise.reject(Error('REGISTRY_UNAVAILABLE'));
+    const token=randomUUID();
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{pending.delete(token);reject(Error('REGISTRY_UNAVAILABLE'))},17000);
+      pending.set(token,{registry:true,payload:{...query,token,action:'registry'},
         finish(result){clearTimeout(timer);pending.delete(token);resolve(result)}});
       notify?.();
     });
@@ -75,5 +87,5 @@ export function bridge(items,key,onDisable=()=>{}){
     const r=await invoke(t,p.name,p.direct);
     return r.ok?{applied:true}:{error:'COMMAND_FAILED'};
   }
-  return {handler,run,operation,admin,status:()=>({online:Date.now()-lastSeen<40000,master:master && Date.now()-lastSeen<40000})};
+  return {handler,run,operation,admin,registry,status:()=>({online:Date.now()-lastSeen<40000,master:master && Date.now()-lastSeen<40000})};
 }

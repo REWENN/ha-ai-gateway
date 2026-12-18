@@ -73,12 +73,19 @@
 </div>
 <label data-show="protocol">Подключение<select name="type">
 <option value="ssh">Сервер Linux / NAS · SSH</option><option value="https">Сайт · HTTPS</option>
-<option value="api">Роутер / API · HTTPS GET</option><option value="native">Объект Home Assistant</option></select></label>
+<option value="api">Роутер / API · HTTPS GET</option><option value="native">Объект Home Assistant</option>
+<option value="ha_device">Устройство HA · выбор сущностей</option></select></label>
 <div data-show="net" class="cols">
 <label>Домен или IP-адрес<input name="host" required placeholder="nas.example.org" maxlength="253"></label>
 <label data-show="port">Порт<input type="number" name="port" min="1" max="65535" required></label>
 </div>
 <label data-show="native">ID объекта HA<input name="entity" required placeholder="switch.desk" maxlength="110"><small>Поддерживаются light, switch, fan, input_boolean, sensor и binary_sensor. Владельцу следует проверить, что именно включает выбранный объект.</small></label>
+<fieldset id="haPicker" hidden disabled><legend>Устройство HA</legend>
+<label>Устройство в Home Assistant<select id="registryDevice"></select></label>
+<p class="muted note" id="registryStatus" aria-live="polite"></p>
+<div class="actions"><button type="button" class="small" id="allEntities">Выбрать все</button><button type="button" class="small" id="noEntities">Снять выбор</button><button type="button" class="small" id="refreshRegistry">Обновить список</button></div>
+<div id="registryMembers"></div>
+<small>Выбор действует только на отмеченные сущности. Права задаются полем «Права доступа» выше. Новые сущности автоматически не добавляются.</small></fieldset>
 <label data-show="api">Путь проверки GET<input name="path" required placeholder="/health" maxlength="201"><small>Только адрес для чтения. Проверяются код ответа и TLS. Перенаправления отключены, тело не передаётся.</small></label>
 <div class="cols">
 <label data-show="auth">Авторизация<select name="auth"></select></label>
@@ -112,8 +119,8 @@
 (()=>{
 const $=id=>document.getElementById(id),dialog=$('deviceDialog'),form=$('deviceForm'),el=k=>form.elements.namedItem(k);
 const modes={read:'Только чтение',approval:'С подтверждением',full:'Без подтверждения',shell:'Полный доступ · SSH'};
-const protocols={native:'HA',ssh:'SSH',api:'API',https:'HTTPS',pilot:'Пилот'};
-const msg={MASTER_OFF:'Включите общий переключатель в интеграции и дождитесь связи с HA.',DENIED:'Сеанс недоступен. Обновите страницу и проверьте права.',HOST_KEY:'Проверьте публичный ключ хоста SSH.',DUPLICATE:'Такой ID или объект уже есть.',LOCKED:'Настроено в файле.',LIMIT:'Лимит в 32 устройства исчерпан.',NEW_ID_REQUIRED:'Для другого типа доступа или сервера создайте отдельную запись.',CREDENTIAL:'Введите токен или пароль для этого адреса.',NO_OPERATIONS:'Укажите хотя бы одну разрешённую операцию.',STALE:'Настройки уже изменились. Закройте окно и обновите страницу.',SAVE_FAILED:'Не удалось сохранить данные или создать ключи.',RESERVED:'Идентификатор занят системой.'};
+const protocols={native:'HA',ha_device:'Устройство HA',ssh:'SSH',api:'API',https:'HTTPS',pilot:'Пилот'};
+const msg={INVALID_SELECTION:'Выберите от 1 до 128 поддерживаемых сущностей.',ENTITY_LIMIT:'Слишком много объектов: максимум 256 опубликованных и локальных целей.',REGISTRY_CHANGED:'Реестр или права HA изменились. Обновите список сущностей.',REGISTRY_UNAVAILABLE:'Не удалось получить реестр HA. Проверьте связь с интеграцией.',MASTER_OFF:'Включите общий переключатель в интеграции и дождитесь связи с HA.',DENIED:'Сеанс недоступен. Обновите страницу и проверьте права.',HOST_KEY:'Проверьте публичный ключ хоста SSH.',DUPLICATE:'Такой ID или объект уже есть.',LOCKED:'Настроено в файле.',LIMIT:'Лимит в 32 устройства исчерпан.',NEW_ID_REQUIRED:'Для другого типа доступа или сервера создайте отдельную запись.',CREDENTIAL:'Введите токен или пароль для этого адреса.',NO_OPERATIONS:'Укажите хотя бы одну разрешённую операцию.',STALE:'Настройки уже изменились. Закройте окно и обновите страницу.',SAVE_FAILED:'Не удалось сохранить данные или создать ключи.',RESERVED:'Идентификатор занят системой.'};
 let db,editing,home=false,legacy=false;
 const split=value=>value.trim().split(/[,\s]+/).filter(Boolean);
 const named=(root,k)=>Array.from($(root).querySelectorAll('input:checked')).filter(i=>i.name===k).map(i=>i.value);
@@ -127,11 +134,86 @@ function choice(box,name,value,title,checked){
   input.type='checkbox';input.name=name;input.value=value;input.checked=checked;
   field.append(' '+title);
 }
+let registrySeq=0, registryReady=false, memberRows=[], selection=new Map();
+const rd=$('registryDevice'), registryStatus=$('registryStatus');
+async function pages(device,seq){
+  let after='',rows=[];
+  do{
+    const url='./v1/ha-registry'+(device?'/'+encodeURIComponent(device):'')+(after?'?after='+encodeURIComponent(after):'');
+    const r=await fetch(url,{cache:'no-store'}),part=await r.json();
+    if(seq!==registrySeq)return null;
+    if(!r.ok||!Array.isArray(part.rows))throw Error(msg.REGISTRY_UNAVAILABLE);
+    rows.push(...part.rows);
+    if(part.next && (!/^[a-f0-9]{32}$/.test(part.next)||part.next<=after))throw Error(msg.REGISTRY_UNAVAILABLE);
+    after=part.next;
+  }while(after);
+  return rows.sort((a,b)=>(a.label||a.entity).localeCompare(b.label||b.entity)||a.key.localeCompare(b.key));
+}
+function defaultCommands(row){return row.control?['turn_on','turn_off']:[]}
+function drawMembers(){
+  const box=$('registryMembers');box.replaceChildren();
+  $('allEntities').disabled=$('noEntities').disabled=!registryReady;
+  for(const row of memberRows){
+    const sel=selection.get(row.key), line=make(box,'div','','note');
+    const label=make(line,'label',''),input=make(label,'input','');
+    input.type='checkbox';input.checked=!!sel;input.disabled=!row.supported;
+    label.append(' '+row.label+' · '+row.entity+(row.supported?'':' (недоступно)'));
+    input.onchange=e=>{e.stopPropagation();
+      if(input.checked)selection.set(row.key,{key:row.key,entity:row.entity,commands:defaultCommands(row)});
+      else selection.delete(row.key);drawMembers()};
+    if(sel&&row.control&&el('mode').value!=='read'){
+      const controls=make(line,'div','','cols');
+      for(const [command,title] of [['turn_on','Включить'],['turn_off','Выключить']]){
+        const lab=make(controls,'label',''),cb=make(lab,'input','');
+        cb.type='checkbox';cb.checked=sel.commands.includes(command);lab.append(' '+title);
+        cb.onchange=e=>{e.stopPropagation();sel.commands=cb.checked?[...sel.commands,command]:sel.commands.filter(c=>c!==command)};
+      }
+    }
+  }
+  if(registryReady)registryStatus.textContent='Выбрано: '+selection.size+' из '+memberRows.filter(x=>x.supported).length+' доступных.';
+}
+async function loadMembers(saved=[]){
+  const seq=++registrySeq,id=rd.value;
+  registryReady=false;selection=new Map();memberRows=[];drawMembers();
+  registryStatus.textContent=id?'Загрузка сущностей…':'Выберите устройство.';
+  if(!id)return;
+  try{
+    const rows=await pages(id,seq);if(!rows)return;
+    const byKey=new Map(saved.map(m=>[m.key,m]));
+    for(const row of rows){
+      const m=byKey.get(row.key);
+      if(row.supported&&m?.entity===row.entity)selection.set(row.key,{key:row.key,entity:row.entity,commands:row.control?[...m.commands]:[]});
+    }
+    memberRows=rows;registryReady=true;drawMembers();
+    if(saved.some(m=>!selection.has(m.key)))registryStatus.textContent+=' Часть прежних сущностей отсутствует, переименована или недоступна.';
+  }catch(e){if(seq===registrySeq)registryStatus.textContent=e.message}
+}
+async function loadDevices(wanted='',saved=[]){
+  const seq=++registrySeq;registryReady=false;selection=new Map();memberRows=[];drawMembers();
+  registryStatus.textContent='Загрузка реестра HA…';rd.replaceChildren(new Option('Выберите устройство',''));
+  rd.disabled=true;
+  try{
+    const rows=await pages('',seq);if(!rows)return;
+    for(const row of rows)rd.add(new Option(row.label+' · '+row.key.slice(-6),row.key));
+    rd.value=wanted;
+    if(wanted&&!rd.value){registryStatus.textContent='Устройство больше недоступно.';return}
+    rd.disabled=!!editing;
+    await loadMembers(saved);
+  }catch(e){if(seq===registrySeq)registryStatus.textContent=e.message}
+}
+rd.onchange=e=>{e.stopPropagation();
+  if(rd.value&&!el('id').value)el('id').value='ha_'+rd.value.slice(-12);
+  if(rd.value&&!el('label').value)el('label').value=rd.selectedOptions[0].text.replace(/ · [a-f0-9]{6}$/,'').slice(0,64);
+  loadMembers()};
+$('allEntities').onclick=()=>{for(const r of memberRows)if(r.supported&&!selection.has(r.key))
+  selection.set(r.key,{key:r.key,entity:r.entity,commands:defaultCommands(r)});drawMembers()};
+$('noEntities').onclick=()=>{selection.clear();drawMembers()};
+$('refreshRegistry').onclick=()=>loadDevices(rd.value||editing?.device,registryReady?[...selection.values()]:(editing?.members??[]));
 function renderFields(){
   const type=el('type').value,ssh=type==='ssh',api=type==='api',native=type==='native',edit=!legacy&&!home;
   const auth=el('auth').value;
   const sensor=/^(binary_)?sensor\./.test(el('entity').value.trim());
-  show('common',!home);show('protocol',!home);show('net',edit&&!native);show('port',edit&&(ssh||api));show('auth',edit&&(ssh||api));
+  show('common',!home);show('protocol',!home);show('net',edit&&!native&&type!=='ha_device');show('port',edit&&(ssh||api));show('auth',edit&&(ssh||api));
   show('api',edit&&api);show('native',edit&&native);
   const password=ssh&&auth==='password';
   $('installKeys').hidden=password;
@@ -150,6 +232,7 @@ function renderFields(){
   show('checks',!home&&(ssh||legacy));show('unit',edit&&ssh&&named('diagnostics','action').includes('service'));
   show('operations',edit&&ssh);show('legacyPolicy',legacy&&!!editing.policy);show('publish',legacy);
   show('entityOps',edit&&native&&!sensor);
+  $('haPicker').hidden=$('haPicker').disabled=!(edit&&type==='ha_device');
   el('id').disabled=!!editing;el('type').disabled=!!editing;
   if(edit&&ssh&&editing){
     el('auth').querySelector('[value=existing]').disabled=editing.auth!=='existing';
@@ -223,7 +306,9 @@ function open(d,isHome=false){
     choice('diagnostics','action',a,labels[a]||a,(d?.actions||['uptime','disk']).includes(a));
   for(const k of ['commands','files'])for(const n of d?.policy?.[k]||[])
     choice('legacyOps','allow_'+k,n,(k==='files'?'Файл · ':'Команда · ')+n,d[k].includes(n));
+  ++registrySeq;registryReady=false;selection.clear();memberRows=[];
   renderFields();dialog.showModal();
+  if(d?.type==='ha_device')loadDevices(d.device,d.members);
 }
 async function request(data){
   const r=await fetch('./v1/devices',data?{method:'POST',headers:{'X-Gateway-Request':'1','Content-Type':'application/json'},body:JSON.stringify(data)}:{cache:'no-store'});
@@ -257,6 +342,12 @@ form.onsubmit=e=>{
   }
   if(legacy)return save({...data,actions:named('diagnostics','action'),commands:named('legacyOps','allow_commands'),files:named('legacyOps','allow_files')});
   Object.assign(data,{type,commands:[],files:[],actions:['https']});
+  if(type==='ha_device'){
+    if(!registryReady||!selection.size){$('deviceError').textContent=msg.INVALID_SELECTION;return}
+    const members=[...selection.values()];
+    if(editing?.members.some(m=>!selection.has(m.key))&&!confirm('Убрать доступ к неотмеченным сущностям этого устройства?'))return;
+    return save({...data,device:rd.value,members,actions:['state']});
+  }
   if(type==='native'){
     data.entity=v('entity');data.actions=['state'];
     if(!/^(binary_)?sensor\./.test(data.entity)){
@@ -324,6 +415,17 @@ function paint(saved){
     const buttons=make(row,'div','','actions');
     const edit=make(buttons,'button','Настроить','small');edit.onclick=()=>open(d,isHome);
     if(isHome)return;
+    if(d.type==='ha_device'){
+      const remove=make(buttons,'button','Удалить','small error');remove.onclick=()=>removeDevice(d,remove);
+      const group=make(row,'details','');make(group,'summary','Выбранные сущности · '+d.members.length);
+      for(const m of d.members){
+        const line=make(group,'div','','actions');
+        make(line,'span',m.entity);
+        const b=make(line,'button','Проверить состояние','small');
+        b.onclick=()=>check(m.target,'state',b);
+      }
+      return;
+    }
     if(d.access){
       make(title,'small',d.access.ssh_user+' · '+(d.access.expires?'До '+new Date(d.access.expires).toLocaleTimeString():'До отключения')+' · затем «'+modes[d.mode]+'»');
       const stop=make(buttons,'button','Отключить полный доступ','small stop');
@@ -373,7 +475,7 @@ function paint(saved){
 }
 $('addDevice').onclick=()=>open(null);
 $('closeDevice').onclick=()=>dialog.close();
-dialog.onclose=()=>{el('secret').value=el('shellPassword').value='';if(db.rows.some(d=>d.access))paint()};
+dialog.onclose=()=>{++registrySeq;el('secret').value=el('shellPassword').value='';if(db.rows.some(d=>d.access))paint()};
 async function removeDevice(d,button){
   const detail=d.managed?'Шлюз удалит сохранённые реквизиты и созданные для устройства ключи.':'Запись из targets.json будет исключена из шлюза и после перезапуска. Исходный файл останется на месте.';
   const warning=(d.access?'Активный SSH-сеанс закроется. ':'')+detail+' Само устройство и его настройки останутся без изменений.';
@@ -388,7 +490,11 @@ async function removeDevice(d,button){
 }
 $('removeDevice').onclick=()=>removeDevice(editing,$('removeDevice'));
 form.onchange=e=>{
-  if(e.target===el('type'))protocol();
+  if(e.target===el('type')){
+    const mode=el('mode').value;++registrySeq;protocol();
+    if(el('type').value==='ha_device'){if(['read','approval','full'].includes(mode))el('mode').value=mode;loadDevices()}
+  }
+  if(e.target===el('mode')&&el('type').value==='ha_device')drawMembers();
   if(e.target===el('auth'))el('secret').value='';
   if(e.target===el('shellAuth')||e.target===el('mode'))el('shellPassword').value='';
   if(e.target===el('shellAuth')||e.target===el('mode')||e.target===el('minutes'))el('agree').checked=false;

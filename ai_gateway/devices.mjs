@@ -1,3 +1,4 @@
+import {expandGroup,memberId,normalizedGroup} from './ha-device.mjs';
 import {validPassword} from './ssh.mjs';
 import {sessions} from './session.mjs';
 import {execFileSync} from 'node:child_process';
@@ -106,6 +107,10 @@ function normalize(input,old){
   }
   d.rev=randomUUID();
   // New devices share one login. Absence of the flag on disk means a pre-0.9 split profile.
+  if(d.type==='ha_device'){
+    d.device=input.device;
+    d.members=normalizedGroup({...d,members:input.members});
+  }
   if(d.type==='ssh'){
     requireValue(input.shared===undefined || typeof input.shared==='boolean');
     d.shared=input.shared??(old?old.shared===true:true);
@@ -123,7 +128,7 @@ function normalize(input,old){
   return d;
 }
 
-export function devices(raw,items,root,log,bridgeStatus=()=>({})){
+export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover){
   const owner=raw.approver_id, original=parseConfig(raw);
   const path=join(root,'devices.json');
   const visible=new Map(), changeIds=[],legacy=new Map();
@@ -161,14 +166,27 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       else if(o?.published===true && diagnostics(t).length)ids.add(id);
       map.set(id,target);
     }
+    const reserved=new Set(original.keys()), entities=new Set(), groups=new Set();
     for(const d of data.rows){
-      requireValue(!map.has(d.id) && !original.has(d.id),'DUPLICATE');
-      const target=toTarget(d,root,owner);
-      if(target.entity)requireValue(![...map.values()].some(t=>t.entity===target.entity),'DUPLICATE');
-      map.set(d.id,target);
-      ids.add(d.id);
+      requireValue(!reserved.has(d.id),'DUPLICATE');
+      reserved.add(d.id);
     }
-    requireValue(map.size<=32,'LIMIT');
+    requireValue(map.size+data.rows.length<=32,'LIMIT');
+    for(const d of data.rows){
+      let targets;
+      if(d.type==='ha_device'){
+        requireValue(validId(d.id)&&d.id!=='homeassistant'&&typeof d.label==='string'&&d.label.trim()&&
+          d.label.length<=64&&!/[\p{C}]/u.test(d.label)&&['read','approval','full'].includes(d.mode));
+        requireValue(!groups.has(d.device),'DUPLICATE');groups.add(d.device);
+        targets=expandGroup(d);
+      }else targets=[toTarget(d,root,owner)];
+      for(const t of targets){
+        requireValue(!map.has(t.id)&&(!t.group||!reserved.has(t.id)),'DUPLICATE');
+        if(t.entity){requireValue(!entities.has(t.entity),'DUPLICATE');entities.add(t.entity)}
+        map.set(t.id,t);ids.add(t.id);
+      }
+    }
+    requireValue(map.size<=256,'ENTITY_LIMIT');
     return {map,ids};
   }
   function apply(data,{map,ids}){
@@ -179,7 +197,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       if(original.has(id))legacy.set(id,t);
       if(!ids.has(id))continue;
       const actions=diagnostics(t).filter(a=>t.actions.includes(a));
-      const exposed={id,label:t.label,type:t.type,actions,mode:t.mode};
+      const exposed={id,label:t.label,type:t.type,actions,mode:t.mode,...(t.group?{group:t.group}: {})};
       if(t.changes && (t.managed || raw.mcp_changes?.includes(id))){
         changeIds.push(id);
         exposed.changes={files:t.changes.files,commands:t.mode==='read'?[]:t.changes.commands};
@@ -189,7 +207,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
   }
   apply(db,compile(db));
   function list(){
-    const rows=[...items.values()].map(t=>{
+    const rows=[...items.values()].filter(t=>!t.group).map(t=>{
       const d=db.rows.find(x=>x.id===t.id);
       if(d){
         const {secret,keyId,...out}=d;
@@ -205,6 +223,8 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
         port:t.ssh?.port,user:t.ssh?.user,actions:t.actions,files:t.changes?.files||[],commands:t.changes?.commands||[],
         available:base.actions,policy:base.changes,published:visible.has(t.id),mayChange:Boolean(raw.mcp_changes?.includes(t.id))};
     });
+    for(const d of db.rows.filter(r=>r.type==='ha_device'))rows.push({...d,managed:true,published:true,
+      members:d.members.map(m=>({...m,target:memberId(d.id,m.key)}))});
     for(const row of rows){
       if(row.type!=='ssh')continue;
       const t=items.get(row.id);
@@ -267,7 +287,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       requireValue(['full','approval','read'].includes(input.mode));
       data.home=input.mode;
     }else if(op==='remove'){
-      requireValue(target,'LOCKED');
+      requireValue((target&&!target.group)||old?.type==='ha_device','LOCKED');
       if(idx!==-1)data.rows.splice(idx,1);
       else{
         requireValue(original.has(id) && input.removeImported===true,'LOCKED');
@@ -281,10 +301,10 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       data.overrides.push({id,shared:input.shared??target.shared,label:input.label,mode:input.mode,actions:input.actions,published:input.published===true,
         commands:names(input.commands),files:names(input.files),rev:randomUUID()});
     }else{
-      requireValue(op==='add'?!items.has(id):op==='edit' && idx!==-1,'DUPLICATE');
+      requireValue(op==='add'?idx===-1&&!items.has(id):op==='edit' && idx!==-1,'DUPLICATE');
       row=normalize(input,old);
       if(old){
-        requireValue(old.type===row.type,'NEW_ID_REQUIRED');
+        requireValue(old.type===row.type && (row.type!=='ha_device'||old.device===row.device),'NEW_ID_REQUIRED');
         if(row.type==='ssh' && old.auth!==row.auth)
           requireValue(input.changeAuth===true && row.auth!=='existing','NEW_ID_REQUIRED');
       }
@@ -315,17 +335,38 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
     return list();
   }
   const owns=req=>Boolean(owner && req.headers['x-remote-user-id']===owner);
+  async function inventory(req,send){
+    if(!owns(req))return send(403,{error:'OWNER_ONLY'});
+    try{
+      requireValue(req.method==='GET','INVALID_DEVICE');
+      const m=/^\/v1\/ha-registry(?:\/([a-f0-9]{32}))?(?:\?after=([a-f0-9]{32}))?$/.exec(req.url);
+      requireValue(m,'INVALID_DEVICE');
+      const result=await discover({view:m[1]?'entities':'devices',device:m[1],cursor:m[2]||''});
+      if(!result?.ok || !Array.isArray(result.rows))return send(503,{error:'REGISTRY_UNAVAILABLE'});
+      return send(200,{rows:result.rows,next:result.next??null});
+    }catch(e){send(e.reason?400:503,{error:e.reason||'REGISTRY_UNAVAILABLE'})}
+  }
   async function handler(req,send){
     if(!owns(req))return send(403,{error:'OWNER_ONLY'});
     try{
       if(req.method==='GET')return send(200,list());
       requireValue(req.method==='POST' && req.headers['x-gateway-request']==='1'
-        && !req.headers['transfer-encoding'] && Number(req.headers['content-length'])<=16384);
+        && !req.headers['transfer-encoding'] && Number(req.headers['content-length'])<=65536);
       let body='';
       req.setEncoding('utf8');
       for await(const piece of req)body+=piece;
-      return send(200,update(JSON.parse(body)));
+      const input=JSON.parse(body);
+      if(input?.type==='ha_device' && ['add','edit'].includes(input.op)){
+        requireValue(input.rev===db.rev,'STALE');
+        const members=normalizedGroup(input);
+        let result;
+        try{result=await discover({view:'verify',device:input.device,
+          members:members.map(m=>({key:m.key,entity:m.entity,control:input.mode!=='read'&&m.commands.length>0}))})}
+        catch{return send(503,{error:'REGISTRY_UNAVAILABLE'})}
+        requireValue(result?.ok,'REGISTRY_CHANGED');
+      }else requireValue(Buffer.byteLength(body)<=16384);
+      return send(200,update(input));
     }catch(e){send(400,{error:e.reason||'INVALID_DEVICE'})}
   }
-  return {visible,legacy,changeIds,owns,handler,list,update,shell,get home(){return db.home},get homeRevision(){return homeRevision}};
+  return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,get home(){return db.home},get homeRevision(){return homeRevision}};
 }

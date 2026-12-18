@@ -6,7 +6,7 @@
 
 Шлюз создавался для работы с домашней инфраструктурой из одного чата. Шлюз хранит реквизиты подключения локально. Клиенту MCP не требуется передавать ключи и пароли. Ассистент видит каталог доступных устройств и вызывает инструменты через [штатный MCP Home Assistant](https://www.home-assistant.io/integrations/mcp_server/). Результаты отправляются в ваш MCP-клиент. Для этой схемы не требуется Desktop Commander.
 
-**Версия 0.9.0** · [Последний релиз](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Что изменилось](ai_gateway/CHANGELOG.md)
+**Версия 0.10.0** · [Последний релиз](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Что изменилось](ai_gateway/CHANGELOG.md)
 
 ## Установка без ZIP
 
@@ -81,6 +81,8 @@ node ai_gateway/gateway.mjs targets.example.json website https
 ```sh
 node --test test/*.test.mjs
 ```
+
+Реестр устройств и неизменяемые привязки проверяет `python -B test/ha_device_test.py`. Для сквозного теста формы установите Playwright в среде разработки (`npm install --no-save playwright`, затем `npx playwright install chromium`) и запустите `node --test test/device-picker.ui.mjs`. Тест открывает настоящий интерфейс Ingress на loopback с тестовым реестром, без обращения к установленному HA.
 
 Для автономной проверки разграничения прав установите `probatio==0.13.0` в отдельную среду Python 3.12+ и выполните `python -B test/access_test.py`. Тесты используют имитацию API Home Assistant.
 

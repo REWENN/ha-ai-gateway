@@ -19,6 +19,7 @@ export function makeHandler(items, execute, source, allowed, page, requests,regi
       res.end(body);
     };
     if (!allowed(req)) return send(403,{error:'forbidden'});
+    if(registry && source==='ingress' && req.url.startsWith('/v1/ha-registry'))return registry.inventory(req,send);
     if(registry && source==='ingress' && req.url==='/v1/devices')return registry.handler(req,send);
     if(registry && source==='mcp' && req.url==='/v1/home' && req.method==='GET')return send(200,{mode:registry.home,revision:registry.homeRevision});
     if(link && source==='mcp' && req.url==='/v1/bridge')return link.handler(req,send);
@@ -82,7 +83,7 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
   const fullKey=pair?.full??(existsSync(dir+'/full.key') ? read(dir+'/full.key','utf8').trim() : undefined);
   let registry;
   const link=bridge(items,fullKey,()=>registry?.shell.closeAll());
-  registry=root?devices(raw,items,root,log,link.status):null;
+  registry=root?devices(raw,items,root,log,link.status,link.registry):null;
   const execute = gateway(items,log,(t,a)=>t.entity?link.run(t):run(t,a,t.keyDir??dir));
   const changeIds=registry?.changeIds ?? raw.mcp_changes ?? [];
   const requests=changes(items,raw.approver_id,(t,p)=>t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p),log,Date.now,changeIds,fullKey,registry?.shell,registry?{
@@ -110,7 +111,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     if(!existsSync('/config/targets.json')){
       startManaged(build);
-      console.log('HA AI Gateway 0.9.0 • Ingress ready');
+      console.log('HA AI Gateway 0.10.0 • Ingress ready');
     }else{
     const raw = JSON.parse(read('/config/targets.json','utf8'));
     const {ingress,agent,mcp} = build(raw,'/config',undefined,'/data/haig-devices');
