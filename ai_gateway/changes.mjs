@@ -1,6 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { withAuth,connectionArgs } from './ssh.mjs';
+import { withAuth,connectionArgs,prepareOrdinarySSH,ordinaryResult,containsSourceProof,sshProofResponse } from './ssh.mjs';
 
 const validText = s => typeof s==='string' && Buffer.byteLength(s)<=4096 &&
   !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(s.replace(/[\n\t]/g,''));
@@ -9,19 +9,21 @@ function failure(status,error){throw Object.assign(Error(error),{status,reason:e
 export function remote(target,dir,payload) {
   const forced=!target.shared && target.password===undefined;
   const cmd=forced?'haig-v1':'/usr/local/libexec/ha-ai-gateway-ops --stdio';
-  const args=connectionArgs(target,dir,forced?target.id+'.ops':target.id,cmd,false);
+  const expected=prepareOrdinarySSH(target,cmd);
+  const args=connectionArgs(target,dir,forced?target.id+'.ops':target.id,expected.command,false);
   return withAuth(target,{PATH:'/usr/bin:/bin',LC_ALL:'C'},env=>new Promise((resolve,reject)=>{
     const child=execFile('/usr/bin/ssh',args,{timeout:20000,killSignal:'SIGKILL',
-      env,maxBuffer:65536},(err,out)=>{
-      if(err) return reject(Error('SSH'));
-      try {resolve(JSON.parse(out))}catch{reject(Error('FORMAT'))}
+      env,maxBuffer:65536},(err,out,stderr)=>{
+      if(containsSourceProof(out,stderr)||expected.frame&&err?.code===84)return reject(sshProofResponse());
+      if(err)return reject(Error('SSH'));
+      try{resolve(JSON.parse(ordinaryResult(expected,out,stderr).stdout))}catch(e){reject(e.code?e:Error('FORMAT'))}
     });
     child.stdin.on('error',()=>{});
     child.stdin.end(JSON.stringify(payload));
   }));
 }
 
-const knownErrors=['DENIED','STALE','INVALID_TEXT','UNSAFE_FILE','MISSING_FILE','NO_CHANGE','COMMAND_FAILED','VERIFY_FAILED'];
+const knownErrors=['SSH_DDNS_PENDING','SSH_DDNS_PROTOCOL','DENIED','STALE','INVALID_TEXT','UNSAFE_FILE','MISSING_FILE','NO_CHANGE','COMMAND_FAILED','VERIFY_FAILED'];
 export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey,shell,home) {
   if(fullKey!==undefined && !/^[a-f0-9]{64}$/.test(fullKey)) throw Error('INVALID_FULL_KEY');
   function authorizedFull(header) {
@@ -65,7 +67,9 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
     if(busy.has(id) || jobs.size>=64) failure(429,'BUSY');
     busy.add(id);
     try {
-      const p=await invoke(t,{phase:'preview',kind,name,text});
+      let p;
+      try{p=await invoke(t,{phase:'preview',kind,name,text})}
+      catch(e){if(['SSH_DDNS_PENDING','SSH_DDNS_PROTOCOL'].includes(e.code))failure(409,e.code);throw e}
       if(items.get(id)!==t && (!items.get(id) || items.get(id).revision!==t.revision))failure(409,'STALE');
       if(p?.error)failure(409,knownErrors.includes(p.error)?p.error:'UNAVAILABLE');
       if(!validText(p?.detail))failure(502,'INVALID_PREVIEW');
@@ -162,7 +166,10 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
         kind:j.kind,name:j.name,text:j.kind==='replace'?j.text:undefined,direct:j.mode==='full'});
       if(answer?.applied===true)return state(j,'applied');
       if(knownErrors.includes(answer?.error))return state(j,'failed',answer.error);
-    }catch{ /* Connection loss makes the outcome uncertain. Never retry automatically. */ }
+    }catch(e){
+      if(['SSH_DDNS_PENDING','SSH_DDNS_PROTOCOL'].includes(e.code))return state(j,'failed',e.code);
+      /* Connection loss makes the outcome uncertain. Never retry automatically. */
+    }
     return state(j,'unknown','VERIFY_MANUALLY');
   }
   return async(req,source,send)=>{

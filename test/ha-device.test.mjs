@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Readable} from 'node:stream';
@@ -14,7 +14,8 @@ const owner='a'.repeat(32),device='b'.repeat(32),pw='c'.repeat(64),raw={targets:
 const k=i=>i.toString(16).padStart(32,'0');
 const lamp={key:k(1),entity:'light.desk',commands:['turn_on','turn_off']},
       temp={key:k(2),entity:'sensor.desk_temperature',commands:[]};
-const form={id:'desk',label:'Стол',type:'ha_device',device,mode:'approval',actions:['state'],commands:[],files:[],members:[lamp,temp]};
+const form={id:'desk',label:'Стол',type:'ha_device',device,mode:'approval',actions:['state'],commands:[],files:[],
+  explicitCommands:true,members:[lamp,temp]};
 function req(url,body,user=owner,method=body?'POST':'GET'){
   const b=Buffer.from(body?JSON.stringify(body):'');
   return Object.assign(Readable.from([b]),{url,method,headers:{'content-length':b.length,'x-remote-user-id':user,
@@ -67,11 +68,42 @@ test('device groups materialize only selected members, retain IDs and invalidate
   assert.equal((await call('',op)).code,403);assert.equal(called,2);
   admin('remove',{id:'desk'});assert.equal(reg.visible.size,0);assert.equal(items.size,0);
 });
+test('legacy hidden read defaults cannot become writes, but explicit saved commands survive edits',t=>{
+  const root=mkdtempSync(join(tmpdir(),'haig-group-grants-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  // A pre-fix picker filled both commands even in read mode. A separate active
+  // legacy approval was already granted and remains authorized.
+  const second={...form,id:'other',device:'e'.repeat(32),members:[{...lamp,key:k(3),entity:'light.hall'}],rev:'b'};
+  writeFileSync(join(root,'devices.json'),JSON.stringify({
+    version:1,home:'read',overrides:[],rows:[
+      {...form,rev:'a',mode:'read',explicitCommands:undefined},{...second,explicitCommands:undefined}]
+  }));
+  function open(){return devices(raw,new Map(),root,()=>{})}
+  let reg=open();
+  const id=memberId('desk',lamp.key),other=memberId('other',k(3));
+  assert.deepEqual(reg.list().rows[0].members[0].commands,[]);
+  assert.deepEqual(reg.visible.get(other).changes.commands,['turn_on','turn_off']);
+  const edit=x=>reg.update({op:'edit',rev:reg.list().rev,...form,...x});
+  edit({mode:'full',explicitCommands:undefined}); // stale UI still sends both old defaults
+  assert.equal(reg.list().rows[0].mode,'full');
+  assert.equal(reg.visible.get(id).mode,'read');
+  assert.equal(reg.visible.get(id).changes,undefined);
+  edit({mode:'full',members:[{...lamp,commands:['turn_on']}]});
+  assert.deepEqual(reg.visible.get(id).changes.commands,['turn_on']);
+  edit({mode:'read',members:[{...lamp,commands:['turn_on']}]});
+  reg=open();
+  assert.deepEqual(reg.list().rows[0].members[0].commands,['turn_on']);
+  assert.deepEqual(reg.visible.get(id).changes.commands,[]);
+  // An obsolete form may preserve a prior grant, but not silently add turn_off.
+  edit({mode:'approval',explicitCommands:undefined});
+  assert.deepEqual(reg.visible.get(id).changes.commands,['turn_on']);
+  assert.deepEqual(reg.visible.get(other).changes.commands,['turn_on','turn_off']);
+});
 test('inventory is owner-only and grants are validated before saving against current HA membership',async t=>{
   let seen=[],valid=false;
   const {reg,items}=fixture(t,async q=>{
     seen.push(q);
-    return q.view==='verify'?{ok:valid}:{ok:true,rows:[{key:k(1)}],next:null};
+    return q.view==='verify'?{ok:valid}:{ok:true,rows:[{key:k(1),rooms:[{key:'desk',label:'Кабинет'}]}],next:null};
   });
   const h=makeHandler(items,null,'ingress',()=>true,null,null,reg);
   async function invoke(path,body,user){
@@ -82,21 +114,28 @@ test('inventory is owner-only and grants are validated before saving against cur
   assert.equal((await invoke('/v1/ha-registry',null,'not-owner'))[0],403);
   assert.equal((await invoke('/v1/ha-registry/not-a-device'))[0],400);
   assert.deepEqual(seen,[]);
-  assert.equal((await invoke('/v1/ha-registry/'+device+'?after='+k(1)))[0],200);
+  const preview=await invoke('/v1/ha-registry/'+device+'?after='+k(1));
+  assert.equal(preview[0],200);
+  assert.deepEqual(preview[1].rows[0].rooms,[{key:'desk',label:'Кабинет'}]);
   assert.deepEqual(seen.pop(),{view:'entities',device,cursor:k(1)});
   const body={...form,op:'add',rev:reg.list().rev};
   assert.equal((await invoke('/v1/devices',body))[1].error,'REGISTRY_CHANGED');
   assert.equal(items.size,0);valid=true;
   assert.equal((await invoke('/v1/devices',body))[0],200);
   assert.deepEqual(seen.at(-1).members.map(m=>m.control),[true,false]);
-  let code;await mcpHandler(items,[],null,()=>{},null,[],reg)(req('/v1/ha-registry'),{
-    setHeader(){},writeHead(s){code=s},end(){}});assert.equal(code,404);
+  let code, payload;
+  const mcp=mcpHandler(items,[],null,()=>{},null,[],reg);
+  const response={setHeader(){},writeHead(s){code=s},end(s){payload=JSON.parse(s)}};
+  await mcp(req('/v1/ha-registry'),response);assert.equal(code,404);
+  await mcp(req('/v1/targets'),response);assert.equal(code,200);
+  assert.equal(payload.length,2);
+  assert.ok(payload.every(t=>!('rooms' in t)&&!('room' in t)&&!('state' in t)&&!('device' in t)));
 });
 test('device registry discovery and typed entity calls use the paired worker, with stable identity',async t=>{
   const {items,admin}=fixture(t);admin('add',form);
   const b=bridge(items,pw),read=()=>b.run(items.get(memberId('desk',lamp.key)));
   const poll=async body=>{
-    let answer;await b.handler(req('/v1/bridge',body),(_,data)=>answer=data);return answer;
+    let answer;await b.handler(req('/v1/bridge',{protocol:{major:1,version:'0.10.0',features:['ha-device-registry-v1']},...body}),(_,data)=>answer=data);return answer;
   };
   const page=poll({initial:true,full:false});
   await new Promise(resolve=>setImmediate(resolve)); // allow the first Core heartbeat to be parsed

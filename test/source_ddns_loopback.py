@@ -49,9 +49,10 @@ class Loopback(unittest.TestCase):
         self.sshport=port()
         for name in ("server","lab","fallback"):
             run("ssh-keygen","-q","-t","ed25519","-N","","-f",d/(name+".key"))
-        # Only relocate the proof file for the fixture; real sshd still enforces the candidate's forced command.
-        cmd=patch.object(dd,"PROOF_COMMAND",'echo "$SSH_CONNECTION"; /bin/cat -- '+str(d/".haig-ddns"/"proof"))
-        cmd.start();self.addCleanup(cmd.stop)
+        # Relocate the proof file for the fixture; real sshd still enforces the original command.
+        for name in ("PROOF_COMMAND", "LEGACY_PROOF"):
+            value=getattr(dd,name).replace('"$HOME/.haig-ddns/proof"',str(d/".haig-ddns"/"proof"))
+            patcher=patch.object(dd,name,value);patcher.start();self.addCleanup(patcher.stop)
         key=(d/"lab.key.pub").read_text().split()
         fallback=(d/"fallback.key.pub").read_text().strip()
         (d/"fallback-auth").write_text('restrict,from="127.0.0.3" '+fallback+'\n')
@@ -110,12 +111,12 @@ KbdInteractiveAuthentication no
         catch(e){console.log(JSON.stringify({error:e.reason||'unavailable'}))}
         '''
         return json.loads(run("node","--input-type=module","-e",js,self.d,self.sshport,self.server.server_port,self.user,act,cwd=HERE).stdout)
-    def https(self,cert,path="check",headers={}):
+    def https(self,cert,path="check",headers={},protocol=2):
         ctx=ssl.create_default_context(cafile=self.d/"ca.crt")
         if cert:ctx.load_cert_chain(self.d/(cert+".crt"),self.d/(cert+".key"))
         con=http.client.HTTPSConnection("127.0.0.1",self.server.server_port,context=ctx,timeout=3)
         try:
-            con.request("POST","/v1/"+path,json.dumps({"source":"origin.example.org","port":self.sshport,"user":self.user,
+            con.request("POST",f"/v{protocol}/"+path,json.dumps({"source":"origin.example.org","port":self.sshport,"user":self.user,
                 "key_sha256":self.keyhash}),headers)
             res=con.getresponse();return res.status,json.loads(res.read())
         finally:con.close()
@@ -126,16 +127,54 @@ KbdInteractiveAuthentication no
         self.assertNotEqual(self.ssh("127.0.0.1","lab").returncode,0)
         self.assertEqual(self.gw("check")["active"],False)
         code,stage=self.https("client","stage");self.assertEqual((code,stage["state"]),(200,"candidate"))
-        marker=self.d/"must-not-be-created"
-        challenge=self.ssh("127.0.0.1","lab","touch "+str(marker));self.assertEqual(challenge.returncode,0)
-        self.assertFalse(marker.exists());self.assertNotIn(challenge.stdout.splitlines()[1],json.dumps(stage))
-
+        check=self.ssh("127.0.0.1","lab","id -un");self.assertEqual(check.returncode,84);self.assertEqual(check.stdout,"")
+        proof=self.ssh("127.0.0.1","lab","haig-ddns-proof-v2");self.assertEqual(proof.returncode,0)
+        self.assertEqual(proof.stdout.splitlines()[0],"HAIG_DDNS_PROOF/2")
+        self.assertNotIn(proof.stdout.splitlines()[2],json.dumps(stage))
         self.assertEqual(self.gw("sync"),{"state":"rotated","observed":"127.0.0.1"})
         self.assertEqual(self.gw("sync")["state"],"unchanged")
+        self.assertFalse((d/"proof").exists())
         self.assertNotEqual(self.ssh("127.0.0.2","lab").returncode,0)
         self.assertEqual(self.ssh("127.0.0.1","lab").returncode,0)
         self.assertEqual(self.ssh("127.0.0.3","fallback").returncode,0)
         self.assertEqual(fallback,(self.d/"fallback-auth").read_bytes())
+    def ordinary(self, enabled=True):
+        # A separate Node invocation bypasses the in-memory Gatekeeper on purpose:
+        # another worker/race still receives no normal result while the key is proof-only.
+        js="""import {runSSH} from './ai_gateway/ssh.mjs';
+        import {remote} from './ai_gateway/changes.mjs';
+        import {runCommand} from './ai_gateway/session.mjs';
+        const [dir,port,user,enabled]=process.argv.slice(1);
+        const t={id:'lab',ssh:{host:'127.0.0.1',user,port:Number(port),actions:['failed','cpu']},keyDir:dir,shared:true};
+        if(enabled==='yes')t.sourceDdns={mode:'manual',source:'origin.example.org',port:8447};
+        const safe=fn=>Promise.resolve().then(fn).then(value=>({value}),e=>({error:e.code||e.message}));
+        const [diagnostic,named,shell]=await Promise.all([
+          safe(()=>runSSH(t,'failed',{dir})),
+          safe(()=>remote(t,dir,{phase:'preview',kind:'read',name:'test'})),
+          safe(()=>runCommand(t,dir+'/lab.key','id -un',new AbortController().signal,2000))
+        ]);
+        console.log(JSON.stringify({diagnostic,named,shell}));
+        """
+        return json.loads(run("node","--input-type=module","-e",js,self.d,self.sshport,self.user,
+                              "yes" if enabled else "no",cwd=HERE).stdout)
+
+    def test_ordinary_operations_across_workers_reject_candidate_and_old_proof(self):
+        _,stage=self.https("client","stage")
+        self.assertEqual(stage["state"],"candidate")
+        expected={"diagnostic":{"error":"SSH_DDNS_PROTOCOL"},"named":{"error":"SSH_DDNS_PROTOCOL"},
+                  "shell":{"value":{"state":"failed","error":"SSH_DDNS_PROTOCOL"}}}
+        self.assertEqual(self.ordinary(),expected)
+        # Reproduce only the old protocol's legitimate reply shape on loopback.
+        # The result defense must hold even if a second worker did not load a DDNS card.
+        old=self.policy.state()
+        path=self.d/".haig-ddns"
+        (path/"proof").write_text("f"*64+"\n")
+        (path/dd.KEYFILE).write_text(dd.render(self.policy.cfg,old,legacy=True))
+        self.assertEqual(self.ordinary(enabled=False),expected)
+        self.policy.upgrade()
+        self.assertEqual(self.policy.state()["current"],"127.0.0.2")
+        self.assertNotIn("f"*64,json.dumps(expected))
+
     def test_real_failed_hostkey_and_ttl_expiry(self):
         # Bad SSH host key: candidate must never commit even with a valid helper cert.
         (self.d/"known_hosts").write_text("fixture intentionally mismatched\n")
@@ -150,6 +189,7 @@ KbdInteractiveAuthentication no
     def test_auth_forwarding_proxy_and_missing_dns(self):
         before=(self.d/".haig-ddns"/dd.KEYFILE).read_bytes()
         self.assertEqual(self.https("other"),(403,{"error":"CLIENT_DENIED"}))
+        self.assertEqual(self.https("client","stage",protocol=1),(403,{"error":"BAD_REQUEST"}))
         self.assertEqual(self.https("client",headers={"X-Forwarded-For":"127.0.0.9"}),(403,{"error":"BAD_REQUEST"}))
         with self.assertRaises((OSError,ssl.SSLError,http.client.HTTPException)):self.https(None)
         self.source[0]="127.0.0.3"

@@ -50,7 +50,7 @@ class SourceTests(unittest.TestCase):
         p = self.p.state()["pending"]
         return self.p.handle("commit", NEXT, dict(self.b, ticket=p["ticket"], proof=(self.dir / "proof").read_text().strip()) | (add or {}))
     def test_check_changes_no_files(self):
-        self.assertEqual(self.p.handle("check", NEXT, self.b), {"observed":NEXT, "matched":True,"active":False, "state":"verified"})
+        self.assertEqual(self.p.handle("check", NEXT, self.b), {"observed":NEXT, "matched":True,"active":False, "state":"verified","protocol":2,"pending_until":None})
         self.assertEqual(self.original, self.keys())
         self.assertFalse((self.dir/"proof").exists())
     def test_dns_failures_leave_previous_policy(self):
@@ -60,7 +60,7 @@ class SourceTests(unittest.TestCase):
                 with self.assertRaises(dd.Denied): self.stage()
                 self.assertEqual(self.keys(),self.original)
         self.answers={THIRD}
-        self.assertEqual(self.p.handle("check", NEXT, self.b),{"state":"mismatch","matched":False,"observed":NEXT,"resolved":THIRD})
+        self.assertEqual(self.p.handle("check", NEXT, self.b),{"state":"mismatch","matched":False,"observed":NEXT,"resolved":THIRD,"protocol":2,"pending_until":None})
     def test_empty_private_proxy_and_v6_source(self):
         for peer in [None,"","127.0.0.1","10.0.0.2","100.64.0.1","233.0.0.2","2001:db8::1","::ffff:1.2.3.4"]:
             with self.subTest(peer=peer), self.assertRaises(dd.Denied): self.p.handle("stage",peer,self.b)
@@ -118,6 +118,25 @@ class SourceTests(unittest.TestCase):
             with self.subTest(fields=fields),self.assertRaises(dd.Denied):dd.config(cfg(**fields))
         changed=dd.Policy(cfg(client_sha256="a"*64),self.dir)
         with self.assertRaisesRegex(dd.Denied,"POLICY_CHANGED"):changed.state()
+    def test_upgrade_v1_discards_only_expiring_candidate(self):
+        self.stage()
+        self.assertTrue((self.dir/"proof").exists())
+        old = self.p.state()
+        (self.dir/dd.KEYFILE).write_text(dd.render(self.p.cfg, old, legacy=True))
+        self.p.upgrade()
+        self.assertEqual(self.p.state(), {**old, "pending": None})
+        self.assertNotIn(NEXT, self.keys())
+        self.assertFalse((self.dir/"proof").exists())
+
+    def test_read_only_reports_candidate_without_proof_for_other_clients(self):
+        self.stage()
+        status = self.p.handle("check", NEXT, self.b)
+        self.assertGreater(status.pop("pending_until"), self.at[0])
+        self.assertNotIn("proof", status)
+        self.assertNotIn("ticket", status)
+        self.at[0] += dd.WINDOW + 2
+        self.assertIsNone(self.p.handle("check", NEXT, self.b)["pending_until"])
+
     def test_stage_reentrant_under_multiple_workers(self):
         out=[]
         jobs=[threading.Thread(target=lambda:out.append(self.stage()["ticket"])) for _ in range(8)]

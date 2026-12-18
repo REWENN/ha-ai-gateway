@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import ssl
 from uuid import uuid4
@@ -16,6 +17,7 @@ from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv, llm
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+_LOGGER = logging.getLogger(__name__)
 DOMAIN = "ha_ai_gateway"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 def _base(entry):
@@ -424,27 +426,54 @@ async def _entity_action(hass, entry, job):
             "unit": state.attributes.get("unit_of_measurement") if state else None}
 
 
+_GROUP_FEATURE = "ha-device-registry-v1"
+_BRIDGE_PROTOCOL = {"major": 1, "version": "0.10.0", "features": [_GROUP_FEATURE]}
+
+
+def _supports_groups(protocol):
+    if not isinstance(protocol, dict) or type(protocol.get("major")) is not int or protocol["major"] != 1:
+        return False
+    version, features = protocol.get("version"), protocol.get("features")
+    return (isinstance(version, str) and re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", version)
+            and isinstance(features, list) and len(features) <= 16
+            and all(isinstance(item, str) and re.fullmatch(r"[a-z0-9-]{1,40}", item) for item in features)
+            and _GROUP_FEATURE in features)
+
+
 async def _worker(hass, entry, tls, key, home_calls):
     """Pull a single operation at a time. Never replay a service call on disconnection."""
     session = async_get_clientsession(hass)
     result = None
     initial = True
+    compatibility = None
     while True:
         try:
             async with session.post(
                 _base(entry) + "/bridge", ssl=tls, allow_redirects=False,
                 headers={"Authorization": "Bearer " + key},
-                json={"result": result, "initial": initial, "full": entry.options.get("full_access") is True},
+                json={"result": result, "initial": initial, "full": entry.options.get("full_access") is True,
+                      "protocol": _BRIDGE_PROTOCOL},
                 timeout=aiohttp.ClientTimeout(total=24),
             ) as response:
                 response.raise_for_status()
                 job = await response.json()
                 initial = False
             result = None
+            if not isinstance(job, dict):
+                raise ValueError("Invalid bridge response")
+            protocol = job.pop("_protocol", None)
+            group_supported = bool(_supports_groups(protocol))
+            if group_supported != compatibility and not group_supported:
+                _LOGGER.warning("HA AI Gateway app does not advertise compatible device groups. "
+                                "Update the app and integration together; legacy operations remain available.")
+            compatibility = group_supported
             if not job:
                 continue
             try:
-                if job.get("action") == "registry":
+                grouped = job.get("action") == "registry" or "device" in job or "key" in job
+                if grouped and not group_supported:
+                    outcome = {"ok": False}
+                elif job.get("action") == "registry":
                     from .ha_device import registry_job
 
                     outcome = await registry_job(hass, entry, job)

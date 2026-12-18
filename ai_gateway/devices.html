@@ -21,6 +21,8 @@
 #devices details{margin-top:12px}
 #devices summary{cursor:pointer;color:var(--aqua);font-size:14px}
 #devices .note{margin-top:9px;font-size:14px}
+#devices .registry-entity{overflow-wrap:anywhere}
+#devices .registry-state{display:block;margin-left:25px}
 #devices dialog{color:#edf4f9;background:#15232d;width:min(620px,96%);border:1px solid #435e70;border-radius:18px;padding:0;max-height:92dvh}
 #devices dialog::backdrop{background:#070e15cf}
 #devices form{padding:20px;display:grid;gap:16px}
@@ -81,11 +83,19 @@
 </div>
 <label data-show="native">ID объекта HA<input name="entity" required placeholder="switch.desk" maxlength="110"><small>Поддерживаются light, switch, fan, input_boolean, sensor и binary_sensor. Владельцу следует проверить, что именно включает выбранный объект.</small></label>
 <fieldset id="haPicker" hidden disabled><legend>Устройство HA</legend>
+<div id="registryFilters">
+<div class="cols">
+<div><label for="registrySearch">Поиск по названию</label><input type="search" id="registrySearch" placeholder="Например, термостат" maxlength="80"></div>
+<div><label for="registryArea">Комната</label><select id="registryArea"></select></div>
+</div>
+<p class="muted note" id="registryFilterStatus" aria-live="polite"></p>
+</div>
 <label>Устройство в Home Assistant<select id="registryDevice"></select></label>
 <p class="muted note" id="registryStatus" aria-live="polite"></p>
 <div class="actions"><button type="button" class="small" id="allEntities">Выбрать все</button><button type="button" class="small" id="noEntities">Снять выбор</button><button type="button" class="small" id="refreshRegistry">Обновить список</button></div>
 <div id="registryMembers"></div>
-<small>Выбор действует только на отмеченные сущности. Права задаются полем «Права доступа» выше. Новые сущности автоматически не добавляются.</small></fieldset>
+<small>Отмеченные сущности можно читать. Команды включения и выключения отмечаются отдельно и действуют по выбранному режиму. В режиме «Только чтение» команды не выполняются. Новые сущности автоматически не добавляются.</small>
+<small>Состояния показаны на момент загрузки. Чтобы их обновить, нажмите «Обновить список».</small></fieldset>
 <label data-show="api">Путь проверки GET<input name="path" required placeholder="/health" maxlength="201"><small>Только адрес для чтения. Проверяются код ответа и TLS. Перенаправления отключены, тело не передаётся.</small></label>
 <div class="cols">
 <label data-show="auth">Авторизация<select name="auth"></select></label>
@@ -101,9 +111,10 @@
 <label style="margin:12px 0 6px"><input type="checkbox" name="separate"> Раздельные учётные записи</label>
 <small id="accountHint"></small>
 <fieldset data-show="sourceDDNS"><legend>Исходящий адрес Home Assistant · DDNS</legend>
-<label>Сверка с VPS<select name="sourceMode"><option value="off">Выключена</option><option value="manual">Вручную</option><option value="auto">Автоматически каждые 5 минут</option></select></label>
+<label>Сверка с VPS<select name="sourceMode"><option value="off">Выключена</option><option value="manual">Вручную</option><option value="auto">Автоматически</option></select></label>
 <div data-show="sourceFields"><label>DDNS-имя домашнего выхода HA<input name="sourceName" placeholder="home.example.org" maxlength="253" required></label>
 <label>Порт mTLS-помощника на этом VPS<input name="sourcePort" type="number" min="1024" max="65535" required value="8447"></label>
+<label data-show="sourceInterval">Интервал<select name="sourceInterval"><option value="1">1 минута</option><option value="5" selected>5 минут</option><option value="10">10 минут</option><option value="15">15 минут</option><option value="30">30 минут</option><option value="60">60 минут</option></select></label>
 <small>Только IPv4. Нужны помощник на VPS, его отдельный файл SSH-ключа, проверенный резервный вход и сертификаты в конфигурации приложения. Это не адрес назначения SSH. Проверьте вручную перед включением автоматики.</small></div>
 </fieldset>
 </details>
@@ -119,6 +130,27 @@
 </fieldset>
 <p role="alert" id="deviceError" class="error"></p>
 <div class="bar"><button id="removeDevice" type="button" class="error">Удалить</button><button type="submit" class="primary" id="saveDevice">Сохранить</button></div>
+</form></dialog>
+<dialog id="sourceWizard" aria-labelledby="sourceWizardTitle"><form id="sourceWizardForm">
+<div class="bar"><h3 id="sourceWizardTitle">Мастер DDNS</h3><button type="button" id="sourceWizardClose">Закрыть</button></div>
+<p class="muted" id="sourceWizardIntro"></p>
+<fieldset data-source-step="0"><legend>1 из 4 · Резервный вход</legend>
+<p>Откройте свежий независимый вход: через другого администратора с отдельным ключом и сетью или в консоли провайдера. Не закрывайте его до окончания настройки.</p>
+<label><input type="checkbox" id="sourceRecovery"> Резервный вход проверен и не будет изменён</label></fieldset>
+<fieldset data-source-step="1" hidden><legend>2 из 4 · Выделенный ключ на VPS</legend>
+<p id="sourceWizardServer"></p><label>Открытый ключ карточки<textarea class="keys" id="sourceWizardKey" rows="2" readonly></textarea></label>
+<p>По руководству remote/SOURCE_DDNS.md подготовьте помощник v2 под этим пользователем и отдельный .haig-ddns/authorized_keys. Сохраните прежние пути ключей. Тот же ключ не должен быть разрешён в другом месте без ограничений.</p>
+<label><input type="checkbox" id="sourceServerReady"> Отдельный файл и помощник готовы; правила firewall и резервный вход не ослаблены</label></fieldset>
+<fieldset data-source-step="2" hidden><legend>3 из 4 · Сертификаты mTLS</legend>
+<p id="sourceCerts"></p><p>Серверный сертификат должен совпадать с именем/IP SSH-хоста. Передайте помощнику открытый CA и отпечаток клиентского сертификата. Закрытые ключи храните в защищённых файлах и не отправляйте в чат.</p>
+<label><input type="checkbox" id="sourceCertsReady"> Сертификаты установлены; закрытый ключ клиента имеет права 0600</label></fieldset>
+<fieldset data-source-step="3" hidden><legend>4 из 4 · Сверка без записи</legend>
+<p>Помощник сравнит IPv4 соединения с одним A-ответом DNS. Проверка не меняет карточку, ключи, порт SSH или firewall.</p>
+<label>DDNS-имя домашнего выхода HA<input id="sourceWizardName" placeholder="home.example.org" maxlength="253" required></label>
+<label>Порт помощника<input id="sourceWizardPort" type="number" min="1024" max="65535" required value="8447"></label>
+<button type="button" id="sourceWizardCheck">Сверить без изменений</button><p aria-live="polite" id="sourceWizardResult"></p></fieldset>
+<div class="bar"><button type="button" id="sourceWizardBack">Назад</button><button type="button" class="primary" id="sourceWizardNext">Далее</button>
+<button type="button" class="primary" id="sourceWizardDone" hidden disabled>Открыть настройки</button></div>
 </form></dialog>
 </section>
 <script>
@@ -140,8 +172,10 @@ function choice(box,name,value,title,checked){
   input.type='checkbox';input.name=name;input.value=value;input.checked=checked;
   field.append(' '+title);
 }
-let registrySeq=0, registryReady=false, memberRows=[], selection=new Map();
-const rd=$('registryDevice'), registryStatus=$('registryStatus');
+let registrySeq=0, registryReady=false, memberRows=[], selection=new Map(), deviceRows=[];
+let registryDraft={device:'',members:[]}, registryNotice='', automatic={};
+const rd=$('registryDevice'), registryStatus=$('registryStatus'), area=$('registryArea'), search=$('registrySearch');
+const nameKey=s=>s.normalize('NFC').toLocaleLowerCase('ru').replaceAll('ё','е');
 async function pages(device,seq){
   let after='',rows=[];
   do{
@@ -153,34 +187,75 @@ async function pages(device,seq){
     if(part.next && (!/^[a-f0-9]{32}$/.test(part.next)||part.next<=after))throw Error(msg.REGISTRY_UNAVAILABLE);
     after=part.next;
   }while(after);
-  return rows.sort((a,b)=>(a.label||a.entity).localeCompare(b.label||b.entity)||a.key.localeCompare(b.key));
+  return rows.sort((a,b)=>(a.label||a.entity).localeCompare(b.label||b.entity,'ru')||a.key.localeCompare(b.key));
 }
-function defaultCommands(row){return row.control?['turn_on','turn_off']:[]}
-function drawMembers(){
+function loadAreaOptions(){
+  const wanted=area.value, rooms=new Map();
+  for(const d of deviceRows)for(const r of d.rooms||[])rooms.set(r.key,r.label);
+  area.replaceChildren(new Option('Все комнаты',''),new Option('Без комнаты','unassigned'));
+  for(const [key,label] of [...rooms].sort((a,b)=>a[1].localeCompare(b[1],'ru')))
+    area.add(new Option(label,'room:'+key));
+  area.value=[...area.options].some(o=>o.value===wanted)?wanted:'';
+}
+function filterDevices(wanted=rd.value){
+  const q=nameKey(search.value.trim()), room=area.value;
+  const matches=d=>nameKey(d.label).includes(q)&&(!room ||
+    (room==='unassigned'?d.unassigned??!d.rooms?.length:d.rooms?.some(r=>'room:'+r.key===room)));
+  const filtered=deviceRows.filter(matches), selected=deviceRows.find(d=>d.key===wanted);
+  rd.replaceChildren(new Option('Выберите устройство',''));
+  const showOption=(d,suffix='')=>{
+    const names=(d.rooms||[]).slice(0,2).map(r=>r.label);
+    if(d.rooms?.length>2)names.push('…');
+    if(!names.length)names.push('Без комнаты');
+    rd.add(new Option([d.label+suffix,...names,d.key.slice(-6)].join(' · '),d.key));
+  };
+  if(selected&&!matches(selected))showOption(selected,' (выбрано, вне фильтра)');
+  for(const d of filtered)showOption(d);
+  rd.value=selected?.key||'';
+  rd.disabled=!!editing||!filtered.length&&!selected;
+  $('registryFilterStatus').textContent=filtered.length?'Найдено: '+filtered.length:
+    deviceRows.length?'Ничего не найдено по этому запросу.':'В реестре нет доступных устройств.';
+}
+function stateLabel(row){
+  if(!row.supported)return 'Недоступно в шлюзе';
+  if(row.state===undefined)return 'Нет данных';
+  if(row.state==='unavailable')return 'Недоступно';
+  if(row.state==='unknown')return 'Неизвестно';
+  if((row.state==='on'||row.state==='off')&&(row.control||/^(light|fan|switch|input_boolean|binary_sensor)[.]/.test(row.entity)))
+    return row.entity.startsWith('binary_sensor.')?(row.state==='on'?'Активен':'Неактивен'):(row.state==='on'?'Включено':'Выключено');
+  return [row.state,row.unit].filter(Boolean).join(' ');
+}
+function selectMember(row){selection.set(row.key,{key:row.key,entity:row.entity,commands:[]})}
+function drawMembers(focus){
   const box=$('registryMembers');box.replaceChildren();
-  $('allEntities').disabled=$('noEntities').disabled=!registryReady;
+  $('allEntities').disabled=!registryReady||!memberRows.some(r=>r.supported);
+  $('noEntities').disabled=!selection.size;
+  const read=el('mode').value==='read';
   for(const row of memberRows){
-    const sel=selection.get(row.key), line=make(box,'div','','note');
+    const sel=selection.get(row.key), line=make(box,'div','','note registry-entity');
     const label=make(line,'label',''),input=make(label,'input','');
     input.type='checkbox';input.checked=!!sel;input.disabled=!row.supported;
     label.append(' '+row.label+' · '+row.entity+(row.supported?'':' (недоступно)'));
+    make(line,'small',[row.room?.label||'Без комнаты',stateLabel(row)].join(' · '),'registry-state');
     input.onchange=e=>{e.stopPropagation();
-      if(input.checked)selection.set(row.key,{key:row.key,entity:row.entity,commands:defaultCommands(row)});
-      else selection.delete(row.key);drawMembers()};
-    if(sel&&row.control&&el('mode').value!=='read'){
+      if(input.checked)selectMember(row);
+      else selection.delete(row.key);drawMembers(row.key)};
+    if(row.key===focus)input.focus({preventScroll:true});
+    if(sel&&row.control){
       const controls=make(line,'div','','cols');
       for(const [command,title] of [['turn_on','Включить'],['turn_off','Выключить']]){
         const lab=make(controls,'label',''),cb=make(lab,'input','');
-        cb.type='checkbox';cb.checked=sel.commands.includes(command);lab.append(' '+title);
+        cb.type='checkbox';cb.checked=sel.commands.includes(command);cb.disabled=read;lab.append(' '+title);
         cb.onchange=e=>{e.stopPropagation();sel.commands=cb.checked?[...sel.commands,command]:sel.commands.filter(c=>c!==command)};
       }
     }
   }
-  if(registryReady)registryStatus.textContent='Выбрано: '+selection.size+' из '+memberRows.filter(x=>x.supported).length+' доступных.';
+  if(registryReady)registryStatus.textContent='Выбрано: '+selection.size+' из '+memberRows.filter(x=>x.supported).length+' доступных.'+registryNotice;
 }
 async function loadMembers(saved=[]){
   const seq=++registrySeq,id=rd.value;
-  registryReady=false;selection=new Map();memberRows=[];drawMembers();
+  registryDraft={device:id,members:saved};
+  registryReady=false;registryNotice='';selection=new Map();memberRows=[];drawMembers();
   registryStatus.textContent=id?'Загрузка сущностей…':'Выберите устройство.';
   if(!id)return;
   try{
@@ -188,33 +263,47 @@ async function loadMembers(saved=[]){
     const byKey=new Map(saved.map(m=>[m.key,m]));
     for(const row of rows){
       const m=byKey.get(row.key);
-      if(row.supported&&m?.entity===row.entity)selection.set(row.key,{key:row.key,entity:row.entity,commands:row.control?[...m.commands]:[]});
+      if(row.supported&&m?.entity===row.entity)
+        selection.set(row.key,{key:row.key,entity:row.entity,commands:row.control?[...m.commands]:[]});
     }
+    const lost=saved.some(m=>!selection.has(m.key));
+    const restricted=saved.some(m=>m.commands.length&&selection.get(m.key)?.commands.length===0);
+    if(lost||restricted)registryNotice=lost?' Часть прежних сущностей отсутствует, переименована или недоступна.':' Часть сохранённых команд больше не разрешена в HA.';
     memberRows=rows;registryReady=true;drawMembers();
-    if(saved.some(m=>!selection.has(m.key)))registryStatus.textContent+=' Часть прежних сущностей отсутствует, переименована или недоступна.';
-  }catch(e){if(seq===registrySeq)registryStatus.textContent=e.message}
+  }catch{if(seq===registrySeq)registryStatus.textContent=msg.REGISTRY_UNAVAILABLE}
 }
 async function loadDevices(wanted='',saved=[]){
-  const seq=++registrySeq;registryReady=false;selection=new Map();memberRows=[];drawMembers();
+  const seq=++registrySeq;registryDraft={device:wanted,members:saved};
+  registryReady=false;registryNotice='';selection=new Map();memberRows=[];deviceRows=[];drawMembers();
   registryStatus.textContent='Загрузка реестра HA…';rd.replaceChildren(new Option('Выберите устройство',''));
-  rd.disabled=true;
+  rd.disabled=true;area.disabled=true;search.disabled=true;
+  $('registryFilters').hidden=!!editing;$('registryFilterStatus').textContent='';
   try{
     const rows=await pages('',seq);if(!rows)return;
-    for(const row of rows)rd.add(new Option(row.label+' · '+row.key.slice(-6),row.key));
-    rd.value=wanted;
+    deviceRows=rows;loadAreaOptions();filterDevices(wanted);
+    area.disabled=!rows.length;search.disabled=!rows.length;
     if(wanted&&!rd.value){registryStatus.textContent='Устройство больше недоступно.';return}
-    rd.disabled=!!editing;
     await loadMembers(saved);
-  }catch(e){if(seq===registrySeq)registryStatus.textContent=e.message}
+  }catch{if(seq===registrySeq)registryStatus.textContent=msg.REGISTRY_UNAVAILABLE}
 }
-rd.onchange=e=>{e.stopPropagation();
-  if(rd.value&&!el('id').value)el('id').value='ha_'+rd.value.slice(-12);
-  if(rd.value&&!el('label').value)el('label').value=rd.selectedOptions[0].text.replace(/ · [a-f0-9]{6}$/,'').slice(0,64);
-  loadMembers()};
-$('allEntities').onclick=()=>{for(const r of memberRows)if(r.supported&&!selection.has(r.key))
-  selection.set(r.key,{key:r.key,entity:r.entity,commands:defaultCommands(r)});drawMembers()};
+search.oninput=()=>filterDevices();
+search.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()};
+area.onchange=e=>{e.stopPropagation();filterDevices()};
+rd.onchange=e=>{
+  e.stopPropagation();
+  const d=deviceRows.find(d=>d.key===rd.value);
+  if(d){
+    // Respect the field's 64 UTF-16 code-unit limit without splitting a surrogate pair.
+    const next={id:'ha_'+d.key.slice(-12),label:d.label.slice(0,64).replace(/\p{C}/gu,' ').trim()||d.key};
+    for(const k of ['id','label'])if(!el(k).value||el(k).value===automatic[k])el(k).value=next[k];
+    automatic=next;
+  }
+  loadMembers();
+};
+$('allEntities').onclick=()=>{for(const r of memberRows)if(r.supported&&!selection.has(r.key))selectMember(r);drawMembers()};
 $('noEntities').onclick=()=>{selection.clear();drawMembers()};
-$('refreshRegistry').onclick=()=>loadDevices(rd.value||editing?.device,registryReady?[...selection.values()]:(editing?.members??[]));
+$('refreshRegistry').onclick=()=>loadDevices(registryReady?rd.value:registryDraft.device,
+  registryReady?[...selection.values()]:registryDraft.members);
 function renderFields(){
   const type=el('type').value,ssh=type==='ssh',api=type==='api',native=type==='native',edit=!legacy&&!home;
   const auth=el('auth').value;
@@ -233,6 +322,7 @@ function renderFields(){
   const sourceAllowed=edit&&ssh&&!split&&auth==='generated';
   show('sourceDDNS',sourceAllowed);
   show('sourceFields',sourceAllowed&&el('sourceMode').value!=='off');
+  show('sourceInterval',sourceAllowed&&el('sourceMode').value==='auto');
   const changed=!!editing&&ssh&&!home&&editing.shared===split;
   $('accountHint').textContent=changed?'Сохраните изменения перед открытием SSH-сеанса.':
     split?'Отдельный логин и ключ или пароль для полного доступа можно выбрать при открытии сеанса. При входе по ключам для именованных операций используется отдельный ключ.':
@@ -310,6 +400,7 @@ function open(d,isHome=false){
   el('separate').checked=d?.shared===false;
   el('sourceMode').value=d?.sourceDdns?.mode||'off';
   el('sourceName').value=d?.sourceDdns?.source||'';el('sourcePort').value=d?.sourceDdns?.port||8447;
+  el('sourceInterval').value=String(d?.sourceDdns?.interval??5);
   $('accounts').open=false;
   el('shellUser').value=d?.shellUser||d?.user||'';
   el('shellAuth').value=d?.auth==='password'&&!d.shellKey?'password':'key';
@@ -318,7 +409,8 @@ function open(d,isHome=false){
     choice('diagnostics','action',a,labels[a]||a,(d?.actions||['uptime','disk']).includes(a));
   for(const k of ['commands','files'])for(const n of d?.policy?.[k]||[])
     choice('legacyOps','allow_'+k,n,(k==='files'?'Файл · ':'Команда · ')+n,d[k].includes(n));
-  ++registrySeq;registryReady=false;selection.clear();memberRows=[];
+  ++registrySeq;registryReady=false;selection.clear();memberRows=[];automatic={};
+  search.value='';area.replaceChildren(new Option('Все комнаты',''));
   renderFields();dialog.showModal();
   if(d?.type==='ha_device')loadDevices(d.device,d.members);
 }
@@ -352,7 +444,8 @@ form.onsubmit=e=>{
     data.shared=!el('separate').checked;
     if(!legacy){
       data.sourceDdns=data.shared&&v('auth')==='generated'&&v('sourceMode')!=='off'
-        ?{mode:v('sourceMode'),source:v('sourceName').toLowerCase(),port:Number(v('sourcePort'))}:null;
+        ?{mode:v('sourceMode'),source:v('sourceName').toLowerCase(),port:Number(v('sourcePort')),
+          interval:v('sourceMode')==='auto'?Number(v('sourceInterval')):editing?.sourceDdns?.interval??5}:null;
       if(data.sourceDdns?.mode==='auto'&&editing?.sourceDdns?.mode!=='auto'&&
         !confirm('Включить автоматическую смену разрешённого адреса только для этого ключа на VPS? Подтвердите, что резервный вход уже проверен.'))return;
     }
@@ -364,7 +457,7 @@ form.onsubmit=e=>{
     if(!registryReady||!selection.size){$('deviceError').textContent=msg.INVALID_SELECTION;return}
     const members=[...selection.values()];
     if(editing?.members.some(m=>!selection.has(m.key))&&!confirm('Убрать доступ к неотмеченным сущностям этого устройства?'))return;
-    return save({...data,device:rd.value,members,actions:['state']});
+    return save({...data,device:rd.value,members,explicitCommands:true,actions:['state']});
   }
   if(type==='native'){
     data.entity=v('entity');data.actions=['state'];
@@ -405,25 +498,109 @@ function journal(events){
 $('reloadAudit').onclick=async()=>{
   try{journal((await request()).history)}catch{$('events').textContent='Ошибка чтения журнала'}
 };
-let refresh;
+const sourceLabels={verified:'Совпадает',mismatch:'Не совпадает',rotated:'Адрес ключа обновлён',unchanged:'Адрес ключа не изменился',
+  pending:'Ожидается подтверждение нового SSH-входа',DNS_MISMATCH:'DDNS не совпадает с исходящим IP',
+  TLS_FAILED:'Не удалось установить проверенное mTLS-соединение',CREDENTIALS_MISSING:'Проверьте сертификаты и права файлов',
+  SSH_PROOF_FAILED:'Вход по SSH не подтверждён: прежний адрес сохранён',
+  UNKNOWN:'Ответ на подтверждение потерян: сначала выполните сверку',DNS_UNAVAILABLE:'DNS недоступен',
+  DNS_AMBIGUOUS:'В DNS нет единственного IPv4',PUBLIC_IPV4_REQUIRED:'Нужен один публичный IPv4, без прокси',
+  BINDING_MISMATCH:'Проверьте имя DDNS, логин, SSH-порт и открытый ключ',STALE:msg.STALE,
+  SOURCE_DDNS_CONFIG:msg.SOURCE_DDNS_CONFIG,HELPER_INCOMPATIBLE:'На VPS нужен помощник исходящего DDNS v2',
+  BUSY:'Сверка уже выполняется',CLIENT_DENIED:'Помощник отклонил клиентский сертификат'};
+function showSource(note,x){
+  note.textContent=x?[sourceLabels[x.error||x.state]||'Проверка недоступна',x.observed&&'VPS видит: '+x.observed,
+    x.resolved&&'DNS: '+x.resolved,typeof x.active==='boolean'&&(x.active?'Адрес уже активен':'Адрес ещё не активен'),
+    x.pendingUntil&&'Кандидат до '+new Date(x.pendingUntil*1000).toLocaleTimeString(),
+    x.at&&'Проверено '+new Date(x.at).toLocaleTimeString()].filter(Boolean).join(' · '):'Проверка ещё не выполнялась';
+}
+async function sourceAction(d,op,sourceDdns){
+  const res=await fetch('./v1/devices',{method:'POST',headers:{'X-Gateway-Request':'1','Content-Type':'application/json'},
+    body:JSON.stringify({op,id:d.id,rev:db.rev,...(sourceDdns?{sourceDdns}:{})})});
+  return res.json();
+}
+const wizard=$('sourceWizard'),wizardName=$('sourceWizardName'),wizardPort=$('sourceWizardPort'),wizardResult=$('sourceWizardResult'),
+  wizardNext=$('sourceWizardNext'),wizardDone=$('sourceWizardDone'),wizardChecks=['sourceRecovery','sourceServerReady','sourceCertsReady'];
+let wizardCard,wizardStep,wizardDraft;
+$('sourceWizardForm').onsubmit=e=>e.preventDefault();
+function wizardFields(){
+  for(const area of wizard.querySelectorAll('[data-source-step]'))area.hidden=Number(area.dataset.sourceStep)!==wizardStep;
+  $('sourceWizardBack').disabled=wizardStep===0;
+  wizardNext.hidden=wizardStep===3;wizardDone.hidden=wizardStep!==3;
+  wizardNext.disabled=wizardStep<3&&!$(wizardChecks[wizardStep]).checked;
+}
+function startWizard(d){
+  wizardCard=d;wizardStep=0;wizardDraft=null;wizardDone.disabled=true;
+  $('sourceWizardIntro').textContent=d.label+' · Мастер ничего не устанавливает и не включает автоматически.';
+  $('sourceWizardServer').textContent=d.user+'@'+d.host+':'+d.port+' · Сохраните именно этот ключ только в выделенном файле.';
+  $('sourceWizardKey').value=d.publicKey;
+  $('sourceCerts').textContent='В конфигурации аддона: source-ddns/'+d.id+'/server-ca.crt, client.crt и client.key.';
+  wizardName.value=d.sourceDdns?.source||'';wizardPort.value=d.sourceDdns?.port||8447;wizardResult.textContent='';
+  for(const id of wizardChecks)$(id).checked=false;
+  wizardFields();wizard.showModal();
+}
+for(const id of wizardChecks)$(id).onchange=wizardFields;
+$('sourceWizardClose').onclick=()=>wizard.close();
+$('sourceWizardBack').onclick=()=>{wizardStep=Math.max(0,wizardStep-1);wizardDraft=null;wizardDone.disabled=true;wizardFields()};
+wizardNext.onclick=()=>{if(!wizardNext.disabled){wizardStep++;wizardFields()}};
+wizardName.oninput=wizardPort.oninput=()=>{wizardDraft=null;wizardDone.disabled=true;wizardResult.textContent=''};
+$('sourceWizardCheck').onclick=async()=>{
+  if(wizardStep!==3||wizardChecks.some(id=>!$(id).checked)||!wizardName.reportValidity()||!wizardPort.reportValidity())return;
+  const d=wizardCard,source=wizardName.value.trim().toLowerCase(),port=Number(wizardPort.value);
+  const draft={mode:'manual',source,port,interval:d.sourceDdns?.interval??5};
+  wizardDraft=null;wizardDone.disabled=true;
+  const button=$('sourceWizardCheck');button.disabled=true;wizardResult.textContent='Проверяю…';
+  try{
+    const reply=await sourceAction(d,'source-preview',draft);
+    if(!wizard.open||wizardCard!==d||wizardStep!==3||wizardName.value.trim().toLowerCase()!==source||Number(wizardPort.value)!==port)return;
+    showSource(wizardResult,reply);
+    if(reply.state==='verified'){wizardDraft=draft;wizardDone.disabled=false}
+  }catch{wizardResult.textContent='Не удалось выполнить сверку'}finally{button.disabled=false}
+};
+wizardDone.onclick=()=>{
+  if(!wizardDraft)return;
+  const d=wizardCard,value=wizardDraft;
+  wizard.close();open(d);$('accounts').open=true;el('sourceMode').value='manual';el('sourceName').value=value.source;
+  el('sourcePort').value=value.port;el('sourceInterval').value=value.interval;renderFields();
+};
+
+let refresh;const sourceViews=new Map(),expandedSources=new Set();
+function paintBridgeCompatibility(info){
+  const node=$('bridgeCompatibility');
+  if(!node)return;
+  const label={
+    legacy:'Интеграция HA не сообщает версию протокола',
+    incompatible:'Версии приложения и интеграции HA несовместимы для выбора устройств',
+    partial:'Приложение и интеграция HA используют разные версии или возможности'
+  }[info?.state];
+  node.hidden=!label;
+  if(label){
+    const versions=info.coreVersion?' (приложение '+info.addonVersion+', интеграция '+info.coreVersion+')':'';
+    const group=info.features.includes('ha-device-registry-v1')?'Выбор устройств поддерживается.':'Выбор устройств и их групповые действия недоступны.';
+    node.textContent=label+versions+'. '+group+' Обновите обе части до одной версии. Обычные проверки остаются доступны.';
+  }
+}
 function paint(saved){
-  clearTimeout(refresh);
+  clearTimeout(refresh);sourceViews.clear();
   journal(db.history||[]);
   $('onboard').hidden=db.rows.length!==0;
   scheduleRefresh();
   function scheduleRefresh(){
-    if(db.rows.some(d=>d.access))refresh=setTimeout(async()=>{
-      if(dialog.open)return;
+    refresh=setTimeout(async()=>{
+      if(dialog.open||wizard.open||document.hidden){scheduleRefresh();return}
       try{
         const latest=await request();
-        if(dialog.open)return;
+        if(dialog.open||wizard.open){scheduleRefresh();return}
         const snapshot=d=>JSON.stringify([d.rev,d.bridge,d.rows.map(r=>r.access?.session)]);
-        if(snapshot(db)!==snapshot(latest)){db=latest;paint()}
-        else scheduleRefresh();
+        if(snapshot(db)!==snapshot(latest)){db=latest;paint();return}
+        // DDNS status refreshes even on a card without an SSH session, without closing its details.
+        db=latest;
+        for(const row of db.rows)if(sourceViews.has(row.id))showSource(sourceViews.get(row.id),row.sourceStatus);
       }catch{$('policyInfo').textContent='Обновите страницу для проверки прав.'}
+      scheduleRefresh();
     },10000);
   }
   const list=$('devicesList');list.replaceChildren();$('addDevice').hidden=false;
+  paintBridgeCompatibility(db.bridge.compatibility);
   $('policyInfo').textContent='Полный доступ в интеграции · '+(!db.bridge.online?'связь с HA не подтверждена':db.bridge.master?'включён':'выключен')+' · '+db.rows.length+' из 32 устройств';
   function card(d,subtitle,isHome=false){
     const row=make(list,'div','','row'),top=make(row,'div','','rowhead'),title=make(top,'div','','title');
@@ -444,21 +621,20 @@ function paint(saved){
       }
       return;
     }
+    if(d.type==='ssh'&&d.shared&&d.auth==='generated'&&d.publicKey&&d.user!=='root'&&d.user!=='nobody'){
+      const setup=make(buttons,'button','Мастер DDNS','small');setup.onclick=()=>startWizard(d);
+    }
     if(d.sourceDdns){
       const box=make(row,'details','');make(box,'summary','DDNS исходящего адреса HA · '+d.sourceDdns.source);
-      const note=make(box,'p','','note'), ddnsLabels={verified:'Совпадает',mismatch:'Не совпадает',rotated:'Адрес ключа обновлён',unchanged:'Адрес ключа не изменился',
-        DNS_MISMATCH:'DDNS не совпадает с исходящим IP',TLS_FAILED:'Не удалось установить проверенное mTLS-соединение',
-        CREDENTIALS_MISSING:'Проверьте сертификаты и права файлов',SSH_PROOF_FAILED:'Вход по SSH не подтверждён: прежний адрес сохранён',
-        UNKNOWN:'Ответ на подтверждение потерян: проверьте состояние на VPS',DNS_UNAVAILABLE:'DNS недоступен',
-        DNS_AMBIGUOUS:'В DNS нет единственного IPv4',BINDING_MISMATCH:'Проверьте имя DDNS, логин, SSH-порт и открытый ключ'};
-      const display=x=>{if(x)note.textContent=[ddnsLabels[x.error||x.state]||x.error||x.state,x.observed&&'VPS видит: '+x.observed,x.resolved&&'DNS: '+x.resolved,typeof x.active==='boolean'&&(x.active?'Адрес уже активен':'Адрес ещё не активен')].filter(Boolean).join(' · ')};
-      display(d.sourceStatus);
+      box.open=expandedSources.has(d.id);
+      box.ontoggle=()=>{if(box.open)expandedSources.add(d.id);else expandedSources.delete(d.id)};
+      if(d.sourceDdns.mode==='auto')make(box,'small','Автопроверка · интервал '+(d.sourceDdns.interval??5)+' мин');
+      const note=make(box,'p','','note');sourceViews.set(d.id,note);showSource(note,d.sourceStatus);
       for(const [op,title] of [['source-check','Сверить без изменений'],['source-sync','Синхронизировать адрес']]){
         const b=make(box,'button',title,'small');b.onclick=async()=>{
           if(op==='source-sync'&&!confirm('Проверить новый SSH-вход и обновить только выделенный ключ?'))return;
           b.disabled=true;
-          try{const r=await fetch('./v1/devices',{method:'POST',headers:{'X-Gateway-Request':'1','Content-Type':'application/json'},
-            body:JSON.stringify({op,id:d.id,rev:db.rev})});display(await r.json())}
+          try{showSource(note,await sourceAction(d,op))}
           catch{note.textContent='Не удалось получить результат'}finally{b.disabled=false}
         };
       }

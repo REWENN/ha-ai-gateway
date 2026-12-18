@@ -84,9 +84,15 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
   let registry;
   const link=bridge(items,fullKey,()=>registry?.shell.closeAll());
   registry=root?devices(raw,items,root,log,link.status,link.registry,dir):null;
-  const execute = gateway(items,log,(t,a)=>t.entity?link.run(t):run(t,a,t.keyDir??dir));
+  const execute = gateway(items,log,(t,a)=>{
+    if(t.ssh && a!=='https' && a!=='pilot')registry?.sourceDDNS.guard(t);
+    return t.entity?link.run(t):run(t,a,t.keyDir??dir);
+  });
   const changeIds=registry?.changeIds ?? raw.mcp_changes ?? [];
-  const requests=changes(items,raw.approver_id,(t,p)=>t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p),log,Date.now,changeIds,fullKey,registry?.shell,registry?{
+  const requests=changes(items,raw.approver_id,(t,p)=>{
+    if(t.ssh)registry?.sourceDDNS.guard(t);
+    return t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p);
+  },log,Date.now,changeIds,fullKey,registry?.shell,registry?{
     allowed:revision=>registry.home==='approval' && registry.homeRevision===revision,
     dispatch:(job,valid)=>link.admin(job,valid)
   }:undefined);

@@ -1,11 +1,12 @@
 """Offline authorization tests. Run with probatio 0.13.0 and Python 3.12+."""
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, SimpleNamespace as NS
 import importlib.util
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import probatio
 
@@ -258,6 +259,52 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
         for extra in ({"text": ""}, {"name": "backup"}, {"text": "ы" * 3000}, {"host": "other"}):
             with self.assertRaises(ValueError):
                 tool.request({**args, **extra})
+
+
+class ProtocolWorkerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_old_addon_keeps_legacy_entities_but_never_runs_unnegotiated_group(self):
+        manual = {"token": "legacy", "entity": "sensor.room", "action": "state"}
+        staged = {"token": "group-unsupported", "entity": "switch.desk", "device": "id", "key": "id",
+                  "action": "turn_on"}
+        negotiated = {**staged, "token": "group-negotiated", "_protocol": gw._BRIDGE_PROTOCOL}
+        invalid = {**staged, "token": "group-invalid", "_protocol": {**gw._BRIDGE_PROTOCOL, "major": 99}}
+        idle = {"_protocol": gw._BRIDGE_PROTOCOL}
+        responses = iter([manual, staged, negotiated, invalid, idle])
+        posts = []
+
+        def post(url, **kwargs):
+            posts.append((url, kwargs["json"]))
+            job = next(responses, None)
+            if job is None:
+                raise asyncio.CancelledError
+            response = AsyncMock()
+            response.__aenter__.return_value = NS(raise_for_status=lambda: None,
+                                                  json=AsyncMock(return_value=dict(job)))
+            return response
+
+        action = AsyncMock(return_value={"ok": True, "state": "off"})
+        with patch.object(gw, "async_get_clientsession", return_value=NS(post=post)), \
+                patch.object(gw.aiohttp, "ClientTimeout", create=True, new=lambda **kwargs: kwargs), \
+                patch.object(gw, "_entity_action", action), self.assertLogs(gw.__name__, level="WARNING") as logs:
+            with self.assertRaises(asyncio.CancelledError):
+                await gw._worker(NS(), NS(options={}, data={}), None, "test-fixture", None)
+        self.assertEqual(len(logs.output), 2)
+        self.assertEqual([call.args[-1]["token"] for call in action.await_args_list],
+                         ["legacy", "group-negotiated"])
+        self.assertTrue(all(url.endswith("/v1/bridge") for url, _ in posts))
+        self.assertTrue(all(body["protocol"] == gw._BRIDGE_PROTOCOL for _, body in posts))
+        self.assertEqual([body["result"] for _, body in posts],
+                         [None, {"ok": True, "state": "off", "token": "legacy"},
+                          {"ok": False, "token": "group-unsupported"},
+                          {"ok": True, "state": "off", "token": "group-negotiated"},
+                          {"ok": False, "token": "group-invalid"}, None])
+
+    def test_protocol_rejects_malformed_capabilities(self):
+        self.assertTrue(gw._supports_groups(gw._BRIDGE_PROTOCOL))
+        for proto in (None, {}, {"major": True}, {**gw._BRIDGE_PROTOCOL, "major": True},
+                      {**gw._BRIDGE_PROTOCOL, "version": "bad"}, {**gw._BRIDGE_PROTOCOL, "features": ["future"]},
+                      {**gw._BRIDGE_PROTOCOL, "features": [gw._GROUP_FEATURE, None]}):
+            self.assertFalse(gw._supports_groups(proto))
 
 
 if __name__ == "__main__":

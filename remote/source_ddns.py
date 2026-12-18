@@ -24,13 +24,17 @@ import tempfile
 import threading
 import time
 
-TAG = "# HAIG-SOURCE-DDNS/1 "
+LEGACY_TAG = "# HAIG-SOURCE-DDNS/1 "
+TAG = "# HAIG-SOURCE-DDNS/2 "
 KEYFILE = "authorized_keys"
 WINDOW = 120
 # Candidate is proof-only: no client-supplied command (even valid privileged SSH) can run before commit.
-PROOF_COMMAND = 'echo "$SSH_CONNECTION"; /bin/cat -- "$HOME/.haig-ddns/proof"'
+LEGACY_PROOF = 'echo "$SSH_CONNECTION"; /bin/cat -- "$HOME/.haig-ddns/proof"'
+PROOF_COMMAND = ('if [ "$SSH_ORIGINAL_COMMAND" != haig-ddns-proof-v2 ]; then exit 84; fi; '
+                 'echo HAIG_DDNS_PROOF/2; ' + LEGACY_PROOF)
 DOMAIN = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 HEX = re.compile(r"[a-f0-9]{64}\Z")
+PROOF_TOKEN = re.compile(r"haig-proof-v2-[a-f0-9]{64}\Z")
 USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}\Z")
 
 
@@ -86,19 +90,19 @@ def utc(seconds):
     return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).strftime("%Y%m%d%H%M%SZ")
 
 
-def render(cfg, state):
+def render(cfg, state, *, legacy=False):
     # The first line is the only persistent state; a single rename activates it and the exact key rules together.
     key = cfg["ssh_public_key"]
     peer = global4(state["current"])
     need(state.get("policy") == policy_id(cfg), "POLICY_CHANGED")
-    result = TAG + json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n"
+    result = (LEGACY_TAG if legacy else TAG) + json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n"
     result += f'restrict,from="{peer}" {key} haig-source-current\n'
     p = state["pending"]
     if p is not None:
         need(set(p) == {"peer", "ticket", "hash", "expires"} and HEX.fullmatch(p["ticket"]) and
              HEX.fullmatch(p["hash"]) and number(p["expires"], 1, 4102444799), "STATE_INVALID")
         peer = global4(p["peer"])
-        forced = PROOF_COMMAND.replace(chr(34), chr(92) + chr(34))
+        forced = (LEGACY_PROOF if legacy else PROOF_COMMAND).replace(chr(34), chr(92) + chr(34))
         result += f'restrict,from="{peer}",expiry-time="{utc(p["expires"])}",command="{forced}" {key} haig-source-candidate\n'
     return result
 
@@ -159,7 +163,7 @@ class Policy:
             finally:
                 os.close(fd)
 
-    def state(self):
+    def _read(self, allow_legacy=False):
         f = self.dir / KEYFILE
         st = f.lstat()
         need(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077
@@ -167,15 +171,36 @@ class Policy:
         body = f.read_text(encoding="ascii")
         try:
             line = body.split("\n", 1)[0]
-            need(line.startswith(TAG), "UNMANAGED_FILE")
-            state = json.loads(line[len(TAG):])
-            need(set(state) == {"current", "policy", "pending"} and body == render(self.cfg, state), "UNMANAGED_FILE")
-            return state
+            legacy = line.startswith(LEGACY_TAG)
+            need(not legacy or allow_legacy, "HELPER_INCOMPATIBLE")
+            prefix = LEGACY_TAG if legacy else TAG
+            need(line.startswith(prefix), "UNMANAGED_FILE")
+            state = json.loads(line[len(prefix):])
+            need(set(state) == {"current", "policy", "pending"} and
+                 body == render(self.cfg, state, legacy=legacy), "UNMANAGED_FILE")
+            return state, legacy
         except (ValueError, TypeError, KeyError, OverflowError):
             raise Denied("UNMANAGED_FILE") from None
 
+    def state(self):
+        return self._read()[0]
+
+    def upgrade(self):
+        """On start, replace only a canonical V1 file; discard its unfinished candidate."""
+        with self.serialized():
+            state, legacy = self._read(allow_legacy=True)
+            if legacy:
+                self.store({**state, "pending": None})
+                self.clear_proof()
+
     def store(self, state):
         write_private(self.dir / KEYFILE, render(self.cfg, state))
+
+    def clear_proof(self):
+        try:
+            (self.dir / "proof").unlink(missing_ok=True)
+        except OSError:
+            pass  # The committed state already invalidates this token even if cleanup failed.
 
     def handle(self, op, peer, data):
         need(op in ("check", "stage", "commit"), "BAD_REQUEST")
@@ -186,27 +211,31 @@ class Policy:
         need(data["source"] == self.cfg["source_name"] and data["user"] == self.cfg["ssh_user"]
              and number(data["port"], 1, 65535) and data["port"] == self.cfg["ssh_port"]
              and data["key_sha256"] == fp, "BINDING_MISMATCH")
+        started = time.monotonic()
         answers = self.resolve(self.cfg["source_name"])
+        need(time.monotonic() - started <= 6, "DNS_UNAVAILABLE")
         need(len(answers) == 1, "DNS_AMBIGUOUS" if answers else "DNS_UNAVAILABLE")
         dns = global4(next(iter(answers)))
-        if dns != peer and op == "check":
-            return {"state": "mismatch", "matched": False, "observed": peer, "resolved": dns}
-        need(dns == peer, "DNS_MISMATCH")
+        if op != "check":
+            need(dns == peer, "DNS_MISMATCH")
         with self.serialized():
             s = self.state()
             now = int(self.clock())
-            result = {"observed": peer, "matched": True}
-            if op == "check":
-                return {**result, "state": "verified", "active": peer == s["current"]}
+            result = {"observed": peer, "matched": dns == peer, "protocol": 2}
             p = s["pending"]
+            until = p["expires"] if p and p["expires"] > now else None
+            if op == "check":
+                if dns != peer:
+                    return {**result, "state": "mismatch", "resolved": dns, "pending_until": until}
+                return {**result, "state": "verified", "active": peer == s["current"], "pending_until": until}
             if op == "stage":
                 if peer == s["current"]:
-                    return {**result, "state": "unchanged"}
+                    return {**result, "state": "unchanged", "pending_until": until}
                 if p and p["expires"] > now:
                     need(p["peer"] == peer, "BUSY")
                 else:
                     # Only SSH can read this bearer. The mTLS response never carries it.
-                    proof = secrets.token_hex(32)
+                    proof = "haig-proof-v2-" + secrets.token_hex(32)
                     p = {"peer": peer, "ticket": secrets.token_hex(32), "hash": hashlib.sha256(proof.encode()).hexdigest(),
                          "expires": now + WINDOW}
                     write_private(self.dir / "proof", proof + "\n")
@@ -214,9 +243,10 @@ class Policy:
                 return {**result, "state": "candidate", "ticket": p["ticket"], "expires": p["expires"]}
             need(p and p["peer"] == peer and now < p["expires"] and isinstance(data["ticket"], str)
                  and HEX.fullmatch(data["ticket"]) and hmac.compare_digest(p["ticket"], data["ticket"])
-                 and isinstance(data["proof"], str) and HEX.fullmatch(data["proof"]) and
+                 and isinstance(data["proof"], str) and PROOF_TOKEN.fullmatch(data["proof"]) and
                  hmac.compare_digest(p["hash"], hashlib.sha256(data["proof"].encode()).hexdigest()), "PROOF_REJECTED")
             self.store({"policy": s["policy"], "current": peer, "pending": None})
+            self.clear_proof()
             return {**result, "state": "rotated"}
 
 
@@ -249,7 +279,7 @@ class Endpoint(BaseHTTPRequestHandler):
             need(len(raw) == int(lengths[0]), "BAD_REQUEST")
             need(cert and hmac.compare_digest(hashlib.sha256(cert).hexdigest(),
                  self.server.policy.cfg["client_sha256"]), "CLIENT_DENIED")
-            op = {"/v1/check": "check", "/v1/stage": "stage", "/v1/commit": "commit"}.get(self.path)
+            op = {"/v2/check": "check", "/v2/stage": "stage", "/v2/commit": "commit"}.get(self.path)
             need(op and not any(k.lower() in ("forwarded", "x-real-ip", "cf-connecting-ip", "proxy")
                  or k.lower().startswith("x-forwarded-") for k in self.headers), "BAD_REQUEST")
             try:
@@ -305,8 +335,7 @@ def main():
     if args.init:
         p.initialize()
         return
-    with p.serialized():
-        p.state()  # Never manufacture or overwrite a missing/current policy on startup.
+    p.upgrade()  # Preserve only the last committed address from a previous helper.
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_3
     tls.verify_mode = ssl.CERT_REQUIRED

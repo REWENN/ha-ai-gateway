@@ -2,7 +2,7 @@ import {execFile,execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {lstatSync,existsSync,readFileSync,mkdirSync,unlinkSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {validPassword,withAuth,connectionArgs,sshFailure,analyzeSSH,builtinCommand} from './ssh.mjs';
+import {validPassword,withAuth,connectionArgs,sshFailure,analyzeSSH,builtinCommand,prepareOrdinarySSH,ordinaryResult,containsSourceProof} from './ssh.mjs';
 
 const win=process.platform==='win32';
 function requireAccess(ok,reason='DENIED',status=403){
@@ -14,16 +14,20 @@ export function runCommand(target,key,command,signal,timeout){
     const identity=lstatSync(key);
     requireAccess(identity.isFile() && identity.size && (win || !(identity.mode&0o077)));
   }
-  const args=connectionArgs(target,target.keyDir??'/config','shell','sh -s',false,key);
+  const framed=prepareOrdinarySSH(target,'sh -s');
+  const args=connectionArgs(target,target.keyDir??'/config','shell',framed.command,false,key);
   const bin=win?join(process.env.SystemRoot,'System32','OpenSSH','ssh.exe'):'/usr/bin/ssh';
   const env=win?{SystemRoot:process.env.SystemRoot,ProgramData:process.env.ProgramData,USERPROFILE:process.env.USERPROFILE}:{PATH:'/usr/bin:/bin',LC_ALL:'C'};
   return withAuth(target,env,auth=>new Promise(resolve=>{
     const child=execFile(bin,args,{env:auth,timeout,signal,killSignal:'SIGKILL',maxBuffer:8192,windowsHide:true},(err,stdout,stderr)=>{
+      if(containsSourceProof(stdout,stderr)||framed.frame&&err?.code===84)return resolve({state:'failed',error:'SSH_DDNS_PROTOCOL'});
       if(err && (!Number.isInteger(err.code)||err.code<1||err.code>=255)){
         return resolve({state:'unknown',error:signal.aborted?'REVOKED':sshFailure({code:err.code,killed:err.killed,stderr})});
       }
+      let result;
+      try{result=ordinaryResult(framed,stdout,stderr)}catch{return resolve({state:'failed',error:'SSH_DDNS_PROTOCOL'})}
       const clean=s=>s.replace(/[\x00-\x08\x0b-\x1f\x7f]/g,'');
-      resolve({state:err?'failed':'ok',exit:err?.code??0,stdout:clean(stdout),stderr:clean(stderr)});
+      resolve({state:err?'failed':'ok',exit:err?.code??0,stdout:clean(result.stdout),stderr:clean(result.stderr)});
     });
     child.stdin.on('error',()=>{});
     child.stdin.end(command+'\n');
@@ -31,7 +35,7 @@ export function runCommand(target,key,command,signal,timeout){
 }
 
 // Keys survive a restart. Authority to use them never does.
-export function sessions(root,items,visible,status,log,run=runCommand,now=Date.now){
+export function sessions(root,items,visible,status,log,run=runCommand,now=Date.now,guard=()=>{}){
   const live=new Map(),busy=new Set();
   const file=join(root,'ssh-history.json');
   const history=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):[];
@@ -126,6 +130,11 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     const request=randomUUID(),base=items.get(id);
     // Separate sessions must never fall back to the diagnostic password or identity.
     const t=s.shared?base:{...base,password:s.password,ssh:{...base.ssh,user:s.user}};
+    if(containsSourceProof(text))return {id,request,kind,state:'failed',error:'SSH_DDNS_PROTOCOL'};
+    try{guard(t)}catch(e){
+      if(e.code==='SSH_DDNS_PENDING')return {id,request,kind,state:'failed',error:e.code};
+      throw e;
+    }
     const event={id,request,source,command:text,user:t.ssh.user};
     record({...event,state:'started'});
     busy.add(id);
@@ -137,6 +146,7 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
         const key=s.shared?join(base.keyDir??'/config',id+'.key'):s.slot?path(s.slot):undefined;
         result=await run(t,key,text,s.controller.signal,timeout);
       }catch{result={state:'unknown',error:'SSH_ERROR'}}
+      if(containsSourceProof(result.stdout,result.stderr))result={state:'failed',error:'SSH_DDNS_PROTOCOL'};
       if(active(id)!==s)result={state:'unknown',error:'REVOKED'};
       record({...event,state:result.state,exit:result.exit,error:result.error});
       return {id,request,kind,...result};

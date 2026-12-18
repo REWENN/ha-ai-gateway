@@ -101,6 +101,24 @@ function toTarget(d,root,owner){
   return {...target,...info};
 }
 
+// Old pickers populated power commands even while the read mode hid the checkboxes.
+// In a legacy read card they are not evidence of an explicit grant. Leave active
+// legacy grants intact; the renewed picker can mark independent choices explicitly.
+function savedGroupMembers(d){
+  const members=normalizedGroup(d);
+  return d.mode==='read'&&d.explicitCommands!==true
+    ?members.map(m=>({...m,commands:[]})):members;
+}
+function proposedGroupMembers(input,old){
+  const members=normalizedGroup(input);
+  if(input.explicitCommands===true)return members;
+  const previous=new Map(old?.type==='ha_device'&&old.device===input.device?savedGroupMembers(old).map(m=>[m.key,m]):[]);
+  // A stale editor can keep or revoke previously explicit rights, not create them.
+  return members.map(m=>{
+    const saved=previous.get(m.key);
+    return {...m,commands:saved?.entity===m.entity?m.commands.filter(c=>saved.commands.includes(c)):[]};
+  });
+}
 function normalize(input,old){
   const d={};
   for(const k of ['id','label','type','mode','host','port','user','auth','unit','hostKey','path','entity','files','commands','actions']){
@@ -110,7 +128,8 @@ function normalize(input,old){
   // New devices share one login. Absence of the flag on disk means a pre-0.9 split profile.
   if(d.type==='ha_device'){
     d.device=input.device;
-    d.members=normalizedGroup({...d,members:input.members});
+    d.explicitCommands=true;
+    d.members=proposedGroupMembers({...d,members:input.members,explicitCommands:input.explicitCommands},old);
   }
   if(d.type==='ssh'){
     requireValue(input.shared===undefined || typeof input.shared==='boolean');
@@ -139,7 +158,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
   let db=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{version:1,rows:[],overrides:[],home:'read',rev:randomUUID()};
   db.rev=randomUUID(); // Reject forms left open across restarts.
   let homeRevision=randomUUID();
-  const shell=sessions(root,items,visible,bridgeStatus,log);
+  const shell=sessions(root,items,visible,bridgeStatus,log,undefined,undefined,sourceDDNS.guard);
   const binding=t=>JSON.stringify([t.ssh.host,t.ssh.port,t.ssh.user,t.keyDir]);
   function getSlot(t){
     const row=db.shellKeys?.find(r=>r.id===t.id);
@@ -182,7 +201,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
         requireValue(validId(d.id)&&d.id!=='homeassistant'&&typeof d.label==='string'&&d.label.trim()&&
           d.label.length<=64&&!/[\p{C}]/u.test(d.label)&&['read','approval','full'].includes(d.mode));
         requireValue(!groups.has(d.device),'DUPLICATE');groups.add(d.device);
-        targets=expandGroup(d);
+        targets=expandGroup({...d,members:savedGroupMembers(d)});
       }else targets=[toTarget(d,root,owner)];
       for(const t of targets){
         requireValue(!map.has(t.id)&&(!t.group||!reserved.has(t.id)),'DUPLICATE');
@@ -228,7 +247,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
         available:base.actions,policy:base.changes,published:visible.has(t.id),mayChange:Boolean(raw.mcp_changes?.includes(t.id))};
     });
     for(const d of db.rows.filter(r=>r.type==='ha_device'))rows.push({...d,managed:true,published:true,
-      members:d.members.map(m=>({...m,target:memberId(d.id,m.key)}))});
+      members:savedGroupMembers(d).map(m=>({...m,target:memberId(d.id,m.key)}))});
     for(const row of rows){
       if(row.type!=='ssh')continue;
       const t=items.get(row.id);
@@ -361,6 +380,15 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       req.setEncoding('utf8');
       for await(const piece of req)body+=piece;
       const input=JSON.parse(body);
+      if(input?.op==='source-preview'){
+        requireValue(input.rev===db.rev,'STALE');
+        requireValue(Buffer.byteLength(body)<=2048 && typeof input.id==='string' && input.sourceDdns?.mode==='manual','SOURCE_DDNS_CONFIG');
+        const d=db.rows.find(r=>r.id===input.id);
+        requireValue(d?.type==='ssh','SOURCE_DDNS_CONFIG');
+        const source=sourceConfig(input.sourceDdns,d);
+        try{return send(200,await sourceDDNS.preview(d.id,source))}
+        catch(e){return send(409,{error:e.reason||'UNAVAILABLE'})}
+      }
       if(input?.op==='source-check'||input?.op==='source-sync'){
         requireValue(input.rev===db.rev,'STALE');
         requireValue(typeof input.id==='string' && items.get(input.id)?.sourceDdns,'SOURCE_DDNS_CONFIG');
@@ -369,7 +397,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       }
       if(input?.type==='ha_device' && ['add','edit'].includes(input.op)){
         requireValue(input.rev===db.rev,'STALE');
-        const members=normalizedGroup(input);
+        const members=proposedGroupMembers(input,db.rows.find(row=>row.id===input.id));
         let result;
         try{result=await discover({view:'verify',device:input.device,
           members:members.map(m=>({key:m.key,entity:m.entity,control:input.mode!=='read'&&m.commands.length>0}))})}
