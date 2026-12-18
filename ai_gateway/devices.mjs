@@ -1,3 +1,4 @@
+import {configuration as sourceConfig,manager as sourceManager} from './source-ddns.mjs';
 import {expandGroup,memberId,normalizedGroup} from './ha-device.mjs';
 import {validPassword} from './ssh.mjs';
 import {sessions} from './session.mjs';
@@ -84,7 +85,7 @@ function toTarget(d,root,owner){
     }else{
       requireValue(!['full','server','client','mcp-client','agent-client'].includes(id),'RESERVED');
     }
-    return {...parsed,...info,shared:d.shared===true};
+    return {...parsed,...info,shared:d.shared===true,sourceDdns:sourceConfig(d.sourceDdns,d)};
   }
   requireValue(mode==='read' && !files.length && !commands.length && actions.length===1 && actions[0]==='https');
   const target=parseConfig({targets:[{id,https:[d.host]}]}).get(id);
@@ -114,6 +115,8 @@ function normalize(input,old){
   if(d.type==='ssh'){
     requireValue(input.shared===undefined || typeof input.shared==='boolean');
     d.shared=input.shared??(old?old.shared===true:true);
+    const source=sourceConfig(input.sourceDdns===undefined?old?.sourceDdns:input.sourceDdns,d);
+    if(source)d.sourceDdns=source;
   }
   if(d.type==='ssh' && d.auth!=='existing'){
     const same=old?.keyId && old.auth===d.auth && ['host','port','hostKey','user'].every(k=>d[k]===old[k]);
@@ -128,8 +131,9 @@ function normalize(input,old){
   return d;
 }
 
-export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover){
+export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,configDir='/config',sourceOptions={}){
   const owner=raw.approver_id, original=parseConfig(raw);
+  const sourceDDNS=sourceManager(items,configDir,sourceOptions);
   const path=join(root,'devices.json');
   const visible=new Map(), changeIds=[],legacy=new Map();
   let db=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{version:1,rows:[],overrides:[],home:'read',rev:randomUUID()};
@@ -229,6 +233,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover){
       if(row.type!=='ssh')continue;
       const t=items.get(row.id);
       row.shared=t.shared;
+      if(t.sourceDdns)row.sourceStatus=sourceDDNS.summary(row.id);
       row.access=shell.info(row.id);
       if(!t.shared){
         row.shellKey=shell.publicKey(getSlot(t));
@@ -356,6 +361,12 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover){
       req.setEncoding('utf8');
       for await(const piece of req)body+=piece;
       const input=JSON.parse(body);
+      if(input?.op==='source-check'||input?.op==='source-sync'){
+        requireValue(input.rev===db.rev,'STALE');
+        requireValue(typeof input.id==='string' && items.get(input.id)?.sourceDdns,'SOURCE_DDNS_CONFIG');
+        try{return send(200,await sourceDDNS.perform(input.id,input.op==='source-sync'?'sync':'check'))}
+        catch(e){return send(409,{error:e.reason||'UNAVAILABLE'})}
+      }
       if(input?.type==='ha_device' && ['add','edit'].includes(input.op)){
         requireValue(input.rev===db.rev,'STALE');
         const members=normalizedGroup(input);
@@ -368,5 +379,5 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover){
       return send(200,update(input));
     }catch(e){send(400,{error:e.reason||'INVALID_DEVICE'})}
   }
-  return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,get home(){return db.home},get homeRevision(){return homeRevision}};
+  return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,sourceDDNS,get home(){return db.home},get homeRevision(){return homeRevision}};
 }

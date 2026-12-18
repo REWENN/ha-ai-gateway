@@ -83,7 +83,7 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
   const fullKey=pair?.full??(existsSync(dir+'/full.key') ? read(dir+'/full.key','utf8').trim() : undefined);
   let registry;
   const link=bridge(items,fullKey,()=>registry?.shell.closeAll());
-  registry=root?devices(raw,items,root,log,link.status,link.registry):null;
+  registry=root?devices(raw,items,root,log,link.status,link.registry,dir):null;
   const execute = gateway(items,log,(t,a)=>t.entity?link.run(t):run(t,a,t.keyDir??dir));
   const changeIds=registry?.changeIds ?? raw.mcp_changes ?? [];
   const requests=changes(items,raw.approver_id,(t,p)=>t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p),log,Date.now,changeIds,fullKey,registry?.shell,registry?{
@@ -105,6 +105,11 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
     makeHandler(registry?.legacy??items,execute,'agent',r=>r.socket.authorized,null,requests)) : null;
   const mcp = pair || raw.mcp_targets?.length || (registry && existsSync(dir+'/mcp-client.crt')) ? listenTLS('mcp-client.crt',
     mcpHandler(items,raw.mcp_targets??[],execute,log,requests,changeIds,registry,link)) : null;
+  // The paired setup dispatches Ingress internally and listens only on mcp; legacy may listen on either.
+  for(const s of [ingress,mcp].filter(Boolean)){
+    s.once('listening',()=>registry?.sourceDDNS.start());
+    s.once('close',()=>registry?.sourceDDNS.stop());
+  }
   return {ingress,agent,mcp,registry};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
