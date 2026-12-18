@@ -144,7 +144,9 @@ test('large picker applies both bulk actions to every filtered page without chan
   const discover=async q=>{
     if(q.view==='devices')return pageAt(registry,q.cursor);
     if(q.view==='entities')return pageAt(members,q.cursor);
-    assert.equal(q.device,dev);assert.ok(q.members.length>0&&q.members.length<=48);
+    assert.equal(q.device,dev);
+    assert.ok(q.members.length>0&&q.members.length<=(q.include_room?20:48));
+    assert.equal(q.include_original_name===true,q.include_room===true);
     checks.push(q);
     assert.ok(q.members.every(m=>byKey.get(m.key)?.entity===m.entity));
     assert.equal(items.size,expectedRuntimeSize); // Both verification passes leave the old catalogue active.
@@ -209,7 +211,12 @@ test('large picker applies both bulk actions to every filtered page without chan
   let group=reg.list().rows.at(-1);
   const set=group.members.find(m=>m.entity==='switch.scale_1050');
   assert.equal(group.mode,'full');assert.equal(group.members.length,allEntities);
-  assert.equal(checks.length,2*Math.ceil(allEntities/48));
+  const grants=checks.filter(check=>!check.include_room), metadata=checks.filter(check=>check.include_room);
+  assert.equal(grants.length,Math.ceil(allEntities/48));
+  assert.equal(metadata.length,Math.ceil(allEntities/20));
+  for(const pass of [grants,metadata]){
+    assert.deepEqual(pass.flatMap(check=>check.members.map(m=>m.key)).sort(),members.map(m=>m.key));
+  }
   assert.equal(group.members.filter(m=>m.commands.length).length,2);
   assert.deepEqual(set.commands,['turn_off']);
   assert.equal(set.room,room.label);
