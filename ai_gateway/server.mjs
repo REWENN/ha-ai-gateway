@@ -110,7 +110,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     if(!existsSync('/config/targets.json')){
       startManaged(build);
-      console.log('HA AI Gateway 0.8.0 • Ingress ready');
+      console.log('HA AI Gateway 0.9.0 • Ingress ready');
     }else{
     const raw = JSON.parse(read('/config/targets.json','utf8'));
     const {ingress,agent,mcp} = build(raw,'/config',undefined,'/data/haig-devices');

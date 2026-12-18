@@ -15,7 +15,7 @@ p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-he
 .ok{color:#77e1c4}.warning,.busy{color:#ffd27a}.error,.denied{color:#ff9999}
 #queue small{overflow-wrap:anywhere} .preview{background:#0b141a;padding:12px;border-radius:8px;tab-size:4} #refresh{font-size:13px;padding:5px 10px;margin-left:10px}
 </style>
-<main><header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><rect x="14" y="3" width="12" height="10" rx="3"/><path d="M20 13v7H8v6m12-6h12v6"/><rect x="2" y="26" width="12" height="10" rx="3"/><rect x="26" y="26" width="12" height="10" rx="3"/></svg><h1>HA AI Gateway</h1><small>Доступ настраивается в интеграции HA</small></header>
+<main><header><svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect width="128" height="128" rx="30" fill="#102936"/><path d="M24 59L64 24L104 59M32 54V95H47M96 54V95H81" stroke="#62E6CC" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="47" cy="95" r="8" fill="#62E6CC"/><circle cx="81" cy="95" r="8" fill="#62E6CC"/><path d="M64 44Q68 62 84 65Q68 68 64 86Q60 68 44 65Q60 62 64 44" fill="#FAFFFF"/></svg><h1>HA AI Gateway</h1><small>0.9.0 · Устройства и права</small></header>
 <section><h2>Заявки <button id="refresh">Обновить</button></h2><div id="queue" aria-live="polite"></div></section>
 <!-- DEVICES -->
 <section id="fallback" hidden><h2>Узлы</h2><div id="targets">Подключение…</div></section>
@@ -55,7 +55,7 @@ async function check(id,op,button,access){
       if(p)make(box,'small','Поиск адреса '+(p.lookup??'—')+' мс · TCP '+(p.tcp??'—')+' мс · TLS '+(p.tls??'—')+' мс · Ответ '+(p.headers??'—')+' мс');
     }
     if(d.checkedAt)make(box,'p','SSH '+(d.ssh?'✓':'×')+' · Caddy '+d.caddy+' · APT по кэшу '+(d.updatesCached??'—')+' · возраст списка '+(d.aptAgeHours??'—')+' ч');
-    if(d.issues?.includes('SSH_AUTH'))make(box,'p',access?'Сервер не принял ключ сеанса. Проверьте открытый ключ полного доступа для '+access.ssh_user+'.':'Сервер не принял ключ «Диагностика». Эта проверка не использует ключ полного доступа.','warning');
+    if(d.issues?.includes('SSH_AUTH'))make(box,'p',access?(access.auth==='password'?'Проверьте логин и пароль сеанса.':'Проверьте ключ сеанса для '+access.ssh_user+'.'):'Проверьте логин и способ входа для диагностики. Эта проверка не использует полный доступ.','warning');
     if(d.output!==undefined)make(box,'pre',(d.output||'Нет записей')+(d.truncated?'\n… Вывод сокращён':''));
     if(d.issues?.length)make(box,'p',d.issues.map(explain).join(' · '),'warning');
     make(box,'small',[r.at&&new Date(r.at).toLocaleTimeString(),r.ms!=null&&r.ms+' мс',String(r.request||'').slice(0,8)].filter(Boolean).join(' · '));

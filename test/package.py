@@ -24,7 +24,7 @@ def package(destination, ref):
                 "DEVICES.md", "MCP.md").decode().splitlines()
     output = {}
     for name in files:
-        require(name.endswith((".html", ".mjs", ".md", ".py", ".json", ".yaml", "/Dockerfile")), name)
+        require(name.endswith((".png", ".html", ".mjs", ".md", ".py", ".json", ".yaml", "/Dockerfile")), name)
         require(not name.endswith(("targets.json", "devices.json", "pair.json", "ssh-history.json")), name)
         data = git("show", ref + ":" + name)
         require(not re.search(rb"-----BEGIN [^-]*PRIVATE KEY-----", data), name)

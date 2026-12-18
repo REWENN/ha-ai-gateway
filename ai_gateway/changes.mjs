@@ -1,22 +1,23 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { connectionArgs } from './ssh.mjs';
+import { withAuth,connectionArgs } from './ssh.mjs';
 
 const validText = s => typeof s==='string' && Buffer.byteLength(s)<=4096 &&
   !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(s.replace(/[\n\t]/g,''));
 function failure(status,error){throw Object.assign(Error(error),{status,reason:error});}
 
 export function remote(target,dir,payload) {
-  const args=connectionArgs(target,dir,target.id+'.ops','haig-v1',false);
-  return new Promise((resolve,reject)=>{
+  const cmd=target.password===undefined?'haig-v1':'/usr/local/libexec/ha-ai-gateway-ops --stdio';
+  const args=connectionArgs(target,dir,target.id+'.ops',cmd,false);
+  return withAuth(target,{PATH:'/usr/bin:/bin',LC_ALL:'C'},env=>new Promise((resolve,reject)=>{
     const child=execFile('/usr/bin/ssh',args,{timeout:20000,killSignal:'SIGKILL',
-      env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},maxBuffer:65536},(err,out)=>{
+      env,maxBuffer:65536},(err,out)=>{
       if(err) return reject(Error('SSH'));
       try {resolve(JSON.parse(out))}catch{reject(Error('FORMAT'))}
     });
     child.stdin.on('error',()=>{});
     child.stdin.end(JSON.stringify(payload));
-  });
+  }));
 }
 
 const knownErrors=['DENIED','STALE','INVALID_TEXT','UNSAFE_FILE','MISSING_FILE','NO_CHANGE','COMMAND_FAILED','VERIFY_FAILED'];
@@ -39,6 +40,7 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
   function sweep(){
     for(const j of jobs.values()){
       if(j.state==='pending' && now()>=Date.parse(j.expires))state(j,'expired');
+      if(j.state==='pending' && j.kind!=='admin' && !items.has(j.id))state(j,'failed','STALE');
       if(j.state==='pending' && j.kind==='admin' && !home.allowed(j.revision))state(j,'failed','STALE');
       if(j.state!=='running' && now()>Date.parse(j.expires)+3600000) jobs.delete(j.request);
     }

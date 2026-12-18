@@ -74,6 +74,72 @@ test('new keys are independent, pinned, private and removed with device',t=>{
   save('remove',ssh);
   assert.equal(existsSync(root),false);
 });
+test('SSH password is bound to the pinned login and redacted in all catalogs',t=>{
+  const {save,items,reg,root}=fixture(t);
+  const d={...demo,type:'ssh',port:22,user:'observer',auth:'password',actions:['disk'],
+    hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    secret:'a test password @ $'};
+  save('add',d);
+  const dir=items.get(d.id).keyDir;
+  assert.equal(existsSync(join(dir,'lab.key')),false);
+  assert.equal(readFileSync(join(dir,'known_hosts'),'utf8'),d.host+' '+d.hostKey+'\n');
+  const reload=devices(raw,new Map(),root,()=>{});
+  assert.doesNotMatch(JSON.stringify([reg.list(),catalog(items),catalog(reload.visible),reload.list()]),/test password/);
+  save('edit',{...d,secret:''});
+  assert.equal(items.get(d.id).password,d.secret);
+  for(const field of [{port:2222},{host:'example.net'},{user:'other'},{hostKey:d.hostKey+'A'}])
+    assert.throws(()=>save('edit',{...d,...field,secret:''}),/CREDENTIAL/);
+  for(const secret of ['bad\nline','bad\0value',123,'x'.repeat(1025)])
+    assert.throws(()=>save('edit',{...d,secret}),/CREDENTIAL/);
+  save('edit',{...d,secret:'rotated'});
+  assert.equal(items.get(d.id).password,'rotated');
+  save('edit',{...d,auth:'generated',changeAuth:true});
+  assert.equal(items.get(d.id).password,undefined);
+  assert.equal(existsSync(dir),false);
+  assert.ok(reg.list().rows.find(r=>r.id===d.id).publicKey);
+  save('edit',{...d,changeAuth:true});
+  save('remove',d);
+  assert.doesNotMatch(readFileSync(join(root,'devices.json'),'utf8'),/test password|rotated/);
+});
+test('password shell is transient, independent of stored login and closed on imported removal',t=>{
+  const {items,root}=fixture(t),log=[];
+  const reg=devices(raw,items,root,e=>log.push(e),()=>({master:true}));
+  const save=(op,fields)=>reg.update({...fields,op,rev:reg.list().rev});
+  const id='server1',session={id,user:'maint',auth:'password',confirm:true,minutes:15,secret:'session-only'};
+  assert.throws(()=>save('unlock',{...session,confirm:false}));
+  assert.throws(()=>save('unlock',{...session,secret:''}));
+  save('unlock',session);
+  assert.equal(reg.shell.info(id).auth,'password');
+  assert.equal(reg.shell.info(id).ssh_user,'maint');
+  assert.doesNotMatch(JSON.stringify([reg.list(),reg.shell.info(id),log]),/session-only/);
+  save('remove',{id,removeImported:true});
+  assert.equal(reg.shell.info(id),undefined);
+  assert.doesNotMatch(readFileSync(join(root,'devices.json'),'utf8'),/session-only/);
+  const reload=devices(raw,items,root,()=>{});
+  assert.equal(items.size+reload.visible.size+reload.legacy.size,0);
+  assert.throws(()=>save('add',{...demo,id}),/DUPLICATE/);
+  assert.throws(()=>save('remove',{id:'homeassistant',removeImported:true}));
+  assert.equal(raw.targets.length,1);
+});
+test('a session never reuses or exposes the diagnostic password',async t=>{
+  const {items,root,reg}=fixture(t),id='server1';
+  items.get(id).password='diagnostics';
+  const received=[];
+  const shell=sessions(root,items,reg.visible,()=>({master:true}),()=>{},async(target,key)=>{
+    received.push([target.password,key]);
+    return {state:'ok',exit:0,stdout:'maint'};
+  });
+  const slot=randomUUID();
+  shell.prepare(slot);
+  shell.open(id,slot,15,'maint');
+  await shell.check(id,'session_login',shell.info(id).session);
+  shell.stop(id);
+  shell.open(id,undefined,15,'maint','session-only');
+  await shell.check(id,'session_login',shell.info(id).session);
+  shell.stop(id);
+  assert.deepEqual(received,[[undefined,join(root,slot+'.shell.key')],['session-only',undefined]]);
+  assert.doesNotMatch(JSON.stringify(shell.history),/session-only|diagnostics/);
+});
 test('independent modes, full credential alone is insufficient and stale approvals cannot run',async t=>{
   const {save,items,reg}=fixture(t);
   let count=0;

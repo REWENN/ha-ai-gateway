@@ -53,13 +53,16 @@
 <fieldset id="shellArea" hidden disabled>
 <legend>Сеанс SSH</legend>
 <strong id="shellTarget"></strong>
+<label>Вход для сеанса<select name="shellAuth"><option value="key">Отдельный SSH-ключ</option><option value="password">Логин и пароль</option></select></label>
 <label>Логин для полного доступа<input name="shellUser" required maxlength="40" pattern="[a-z_][a-z0-9_\-]{0,39}" autocomplete="off"></label>
+<label id="sessionPassword" hidden>Пароль для сеанса<input type="password" name="shellPassword" autocomplete="new-password" maxlength="1024" required disabled>
+<small>Действует только в этом сеансе. Шлюз держит пароль в памяти до отключения. Пароль диагностики не подставляется.</small></label>
 <small>Только для SSH-сеанса. Остальные подключения сохраняют свой логин. Права sudo зависят от настроек сервера.</small>
 <p class="danger">Все MCP-клиенты привязанной учётной записи смогут выполнять любые команды с правами этого пользователя, включая удаление данных. Выбранные операции не ограничивают SSH. Команды видны в журнале. Не вводите секреты.</p>
 <label>Когда отключить<select name="minutes"><option value="15">Через 15 минут</option><option value="60">Через час</option><option value="0">Вручную</option></select></label>
 <div id="sessionKeys"><label>Открытый ключ для отдельного входа SSH<textarea class="keys" id="shellPublic" rows="3" readonly></textarea></label>
 <small>Добавьте этот ключ в authorized_keys пользователя полного доступа, сохранив ограничения других ключей. Подключение использует sh -s.</small></div>
-<label id="agreeLabel"><input type="checkbox" name="agree" required> Ключ установлен. Разрешаю любые команды на этом сервере без подтверждения.</label>
+<label id="agreeLabel"><input type="checkbox" name="agree" required> Разрешаю любые команды на этом сервере без подтверждения.</label>
 </fieldset>
 <fieldset id="baseFields" style="border:0;padding:0;gap:14px">
 <div class="cols" data-show="common">
@@ -81,7 +84,8 @@
 </div>
 <label data-show="secret"><span id="secretTitle"></span><input type="password" name="secret" autocomplete="new-password" maxlength="2048"><small id="secretHint"></small></label>
 <label data-show="generate">Публичный ключ сервера SSH<textarea name="hostKey" required rows="3" maxlength="1500" placeholder="ssh-ed25519 AAAA…"></textarea>
-<small>Сверьте ключ на сервере в /etc/ssh/ssh_host_ed25519_key.pub. После сохранения разверните «Открытые ключи» и установите ключи клиента на сервере.</small></label>
+<small>Это ключ самого сервера из /etc/ssh/ssh_host_ed25519_key.pub. Он нужен и при входе по паролю, чтобы убедиться в подлинности сервера.</small>
+<small id="installKeys">После сохранения разверните «Открытые ключи» и установите ключи клиента на сервере.</small></label>
 <small data-show="existing">Нужны заранее подготовленные файлы &lt;id&gt;.key и known_hosts в конфигурации аддона. Для заявок нужен отдельный &lt;id&gt;.ops.key.</small>
 <fieldset data-show="checks"><legend>Доступные проверки</legend><div class="cols" id="diagnostics"></div>
 <label data-show="unit">Служба systemd<input name="unit" placeholder="caddy.service" required></label></fieldset>
@@ -122,27 +126,37 @@ function renderFields(){
   const sensor=/^(binary_)?sensor\./.test(el('entity').value.trim());
   show('common',!home);show('protocol',!home);show('net',edit&&!native);show('port',edit&&(ssh||api));show('auth',edit&&(ssh||api));
   show('api',edit&&api);show('native',edit&&native);
-  show('generate',edit&&ssh&&auth==='generated');show('existing',edit&&ssh&&auth==='existing');
-  show('secret',edit&&api&&auth!=='none'); show('user',edit&&(ssh||api&&auth==='basic'));
-  $('secretTitle').textContent=auth==='basic'?'Пароль':'Токен Bearer';
-  $('secretHint').textContent=editing?.hasSecret?'Оставьте пустым для сохранения. При смене адреса введите заново.':'Хранится только в данных аддона.';
+  const password=ssh&&auth==='password';
+  $('installKeys').hidden=password;
+  show('generate',edit&&ssh&&auth!=='existing');show('existing',edit&&ssh&&auth==='existing');
+  show('secret',edit&&(password||api&&auth!=='none'));
+  el('secret').required=!el('secret').disabled&&!(editing?.hasSecret&&editing.auth===auth); show('user',edit&&(ssh||api&&auth==='basic'));
+  $('secretTitle').textContent=password||auth==='basic'?'Пароль':'Токен Bearer';
+  $('secretHint').textContent=(editing?.hasSecret&&editing.auth===auth?'Оставьте пустым для сохранения. При смене адреса, логина или ключа сервера введите заново. ':'')+'Сохраняется без шифрования в закрытых данных приложения и может попасть в резервную копию.';
   show('checks',!home&&(ssh||legacy));show('unit',edit&&ssh&&named('diagnostics','action').includes('service'));
   show('operations',edit&&ssh);show('legacyPolicy',legacy&&!!editing.policy);show('publish',legacy);
   show('entityOps',edit&&native&&!sensor);
   el('id').disabled=!!editing;el('type').disabled=!!editing;
-  if(editing&&ssh){el('auth').disabled=true;if(auth==='generated')for(const k of ['host','port','hostKey','user'])el(k).disabled=true}
+  if(edit&&ssh&&editing){
+    el('auth').querySelector('[value=existing]').disabled=editing.auth!=='existing';
+    if(auth==='generated'&&editing.auth===auth)for(const k of ['host','port','hostKey','user'])el(k).disabled=true;
+  }
   const ro=!home&&(legacy?!editing.mayChange:(api||type==='https'||native&&sensor));
   const opts=el('mode').options;
   opts[1].disabled=ro;opts[2].disabled=ro;
   opts[2].textContent=home?'Полный доступ · администрирование HA':'Без подтверждения';
   opts[3].hidden=opts[3].disabled=home||!ssh||!editing?.published||!!editing?.access;
   if(ro&&el('mode').value!=='shell')el('mode').value='read';
-  const session=el('mode').value==='shell',ready=!!editing?.shellKey;
+  const session=el('mode').value==='shell',byPassword=el('shellAuth').value==='password';
+  const ready=byPassword||!!editing?.shellKey;
+  $('sessionPassword').hidden=el('shellPassword').disabled=!byPassword;
   $('baseFields').hidden=$('baseFields').disabled=session||home;
   $('shellArea').hidden=$('shellArea').disabled=!session;
-  $('removeDevice').hidden=session||!editing?.managed;
-  $('sessionKeys').hidden=$('agreeLabel').hidden=el('agree').disabled=!ready;
+  $('removeDevice').hidden=session||!editing||home;
+  $('sessionKeys').hidden=byPassword||!ready;
+  $('agreeLabel').hidden=el('agree').disabled=!ready;
   $('shellPublic').value=editing?.shellKey||'';
+  if(!session)el('shellPassword').value='';
   $('shellTarget').textContent=editing?el('shellUser').value+'@'+editing.host+' · '+editing.id:'';
   $('saveDevice').textContent=session?(ready?'Открыть полный доступ':'Создать отдельный ключ'):'Сохранить';
   $('saveDevice').classList.toggle('stop',session&&ready);
@@ -169,7 +183,7 @@ function protocol(){
   const type=el('type').value,ssh=type==='ssh';
   el('port').value=ssh?22:443;
   el('auth').replaceChildren();
-  for(const [id,title] of (ssh?[['generated','Новые SSH-ключи'],['existing','Готовые SSH-ключи']]:[['none','Без авторизации'],['bearer','Bearer'],['basic','Логин и пароль']]))el('auth').add(new Option(title,id));
+  for(const [id,title] of (ssh?[['generated','Новые SSH-ключи'],['existing','Готовые SSH-ключи'],['password','Логин и пароль']]:[['none','Без авторизации'],['bearer','Bearer'],['basic','Логин и пароль']]))el('auth').add(new Option(title,id));
   el('secret').value='';el('mode').value='read';
 }
 function open(d,isHome=false){
@@ -184,6 +198,7 @@ function open(d,isHome=false){
   el('on').checked=!!d?.commands?.includes('turn_on');el('off').checked=!!d?.commands?.includes('turn_off');
   el('published').checked=d?.published??true;
   el('shellUser').value=d?.shellUser||d?.user||'';
+  el('shellAuth').value=d?.auth==='password'&&!d.shellKey?'password':'key';
   $('diagnostics').replaceChildren();$('legacyOps').replaceChildren();
   for(const a of d?.available||['service','disk','memory','uptime','inodes','failed','cpu'])
     choice('diagnostics','action',a,labels[a]||a,(d?.actions||['uptime','disk']).includes(a));
@@ -206,10 +221,11 @@ form.onsubmit=e=>{
   e.preventDefault();
   const v=k=>el(k).value.trim(),mode=v('mode'),type=v('type');
   if(mode==='shell'){
-    if(!editing.shellKey)return prepare();
+    const auth=v('shellAuth');
+    if(auth==='key'&&!editing.shellKey)return prepare();
     const user=v('shellUser');
-    if(user!==editing.shellUser&&!confirm('Использовать отдельный ключ для '+user+'@'+editing.host+'? Проверьте, кому доступен этот ключ на сервере.'))return;
-    return save({op:'unlock',id:editing.id,user,confirmUser:user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
+    if(auth==='key'&&user!==editing.shellUser&&!confirm('Использовать отдельный ключ для '+user+'@'+editing.host+'? Проверьте, кому доступен этот ключ на сервере.'))return;
+    return save({op:'unlock',id:editing.id,user,auth,secret:auth==='password'?el('shellPassword').value:undefined,confirmUser:user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
   }
   if(mode==='full'&&editing?.mode!=='full'&&!confirm(home?'Открыть администрирование всего HA при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
   if(home&&mode==='approval'&&editing.mode!==mode&&!confirm('Разрешить заявки на администрирование всего HA? Изменение режима аннулирует ожидающие заявки HA.'))return;
@@ -226,6 +242,11 @@ form.onsubmit=e=>{
   }else data.host=v('host');
   if(type==='api'||type==='ssh')Object.assign(data,{auth:v('auth'),port:Number(v('port')),user:v('user')});
   if(type==='api')Object.assign(data,{path:v('path'),secret:el('secret').value});
+  if(type==='ssh'&&data.auth==='password')data.secret=el('secret').value;
+  if(type==='ssh'&&editing&&data.auth!==editing.auth){
+    if(!confirm('Сменить способ входа для '+editing.id+'? Шлюз удалит прежние учётные данные и созданные для этого устройства ключи. Ключи на сервере останутся.'))return;
+    data.changeAuth=true;
+  }
   if(type==='ssh')Object.assign(data,{actions:named('diagnostics','action'),unit:v('unit'),files:split(v('files')),commands:split(v('commands')),hostKey:v('hostKey').split(/\s+/).slice(0,2).join(' ')});
   save(data);
 };
@@ -297,6 +318,8 @@ function paint(saved){
         note.textContent=r?(r.state==='ok'?success+' · '+r.ms+' мс':(r.data?.issues||[states[r.state]||r.state]).map(explain).join(' · ')):'Ошибка связи';note.className='note '+(r?.state==='ok'?'ok':'warning')}
       catch{note.textContent='Проверка не удалась'}finally{test.disabled=false}
     };
+    const remove=make(buttons,'button','Удалить','small error');
+    remove.onclick=()=>removeDevice(d,remove);
     if(d.publicKey){
       const key=make(row,'details','');key.open=d.id===saved;
       make(key,'summary','Открытые ключи');
@@ -308,10 +331,10 @@ function paint(saved){
     const actions=make(checks,'div','','actions');
     const builtin=['disk','inodes','memory','uptime','cpu','failed','service'];
     if(d.access){
-      make(checks,'p','Встроенные SSH-проверки панели используют открытый сеанс '+d.access.ssh_user+'. Обычные проверки MCP используют ключ диагностики.','muted note');
+      make(checks,'p','Встроенные SSH-проверки панели используют открытый сеанс '+d.access.ssh_user+'. Обычные проверки MCP используют отдельное подключение диагностики.','muted note');
       const action=d.actions.includes('uptime')?'uptime':d.actions.find(a=>builtin.includes(a));
       if(action){
-        const diagnostic=make(checks,'button','Проверить ключ диагностики · '+d.user,'small');
+        const diagnostic=make(checks,'button','Проверить диагностику · '+d.user,'small');
         diagnostic.onclick=()=>check(d.id,action,diagnostic);
       }
     }
@@ -321,19 +344,33 @@ function paint(saved){
     }
   }
   card({label:'Home Assistant',mode:db.home},'Встроенное подключение · администрирование',true);
-  for(const d of db.rows)card(d,[protocols[d.type],d.id,d.entity||d.host,d.published?'MCP':'Без MCP'].filter(Boolean).join(' · '));
+  for(const d of db.rows)card(d,[protocols[d.type],d.auth==='password'?'Пароль':null,d.id,d.entity||d.host,d.published?'MCP':'Без MCP'].filter(Boolean).join(' · '));
 }
 $('addDevice').onclick=()=>open(null);
 $('closeDevice').onclick=()=>dialog.close();
-dialog.onclose=()=>{el('secret').value='';if(db.rows.some(d=>d.access))paint()};
-$('removeDevice').onclick=()=>{if(confirm('Удалить '+editing.label+' из шлюза вместе с созданными для него ключами? На сервере останется открытый ключ.'))save({op:'remove',id:editing.id})};
+dialog.onclose=()=>{el('secret').value=el('shellPassword').value='';if(db.rows.some(d=>d.access))paint()};
+async function removeDevice(d,button){
+  const detail=d.managed?'Шлюз удалит сохранённые реквизиты и созданные для устройства ключи.':'Запись из targets.json будет исключена из шлюза и после перезапуска. Исходный файл останется на месте.';
+  const warning=(d.access?'Активный SSH-сеанс закроется. ':'')+detail+' Само устройство и его настройки останутся без изменений.';
+  if(!confirm('Удалить «'+d.label+'» ('+d.id+') из HA AI Gateway?\n\n'+warning))return;
+  button.disabled=true;
+  try{
+    db=await request({op:'remove',id:d.id,removeImported:!d.managed,rev:db.rev});
+    if(dialog.open)dialog.close();
+    paint();loadQueue();
+  }catch(e){(dialog.open?$('deviceError'):$('policyInfo')).textContent=e.message}
+  finally{button.disabled=false}
+}
+$('removeDevice').onclick=()=>removeDevice(editing,$('removeDevice'));
 form.onchange=e=>{
   if(e.target===el('type'))protocol();
-  if(e.target===el('mode')||e.target===el('minutes'))el('agree').checked=false;
+  if(e.target===el('auth'))el('secret').value='';
+  if(e.target===el('shellAuth')||e.target===el('mode'))el('shellPassword').value='';
+  if(e.target===el('shellAuth')||e.target===el('mode')||e.target===el('minutes'))el('agree').checked=false;
   renderFields();
 };
 el('entity').oninput=renderFields;
-el('shellUser').oninput=()=>{el('agree').checked=false;renderFields()};
+el('shellUser').oninput=()=>{el('shellPassword').value='';el('agree').checked=false;renderFields()};
 request().then(j=>{db=j;paint()}).catch(()=>{$('policyInfo').textContent='Управление устройствами доступно только назначенному владельцу HA.';$('fallback').hidden=false});
 })();
 </script>

@@ -25,7 +25,7 @@
           "user_id": "MCP user",
           "code": "Pairing code"
         },
-        "description": "Open the HA AI Gateway app to get a code. Select the account used by MCP. Leave the code blank only for an existing 0.7 certificate setup."
+        "description": "Connect your AI chat to selected devices through MCP. Install and start the HA AI Gateway app, then copy the pairing code from its web interface. Select the account used by your MCP client. Leave the code blank only for an existing 0.7 certificate setup."
       }
     },
     "error": {

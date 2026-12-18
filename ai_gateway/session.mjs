@@ -2,7 +2,7 @@ import {execFile,execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {lstatSync,existsSync,readFileSync,mkdirSync,unlinkSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {connectionArgs,sshFailure,analyzeSSH,builtinCommand} from './ssh.mjs';
+import {validPassword,withAuth,connectionArgs,sshFailure,analyzeSSH,builtinCommand} from './ssh.mjs';
 
 const win=process.platform==='win32';
 function requireAccess(ok,reason='DENIED',status=403){
@@ -10,13 +10,15 @@ function requireAccess(ok,reason='DENIED',status=403){
 }
 
 export function runCommand(target,key,command,signal,timeout){
-  const identity=lstatSync(key);
-  requireAccess(identity.isFile() && identity.size && (win || !(identity.mode&0o077)));
+  if(target.password===undefined){
+    const identity=lstatSync(key);
+    requireAccess(identity.isFile() && identity.size && (win || !(identity.mode&0o077)));
+  }
   const args=connectionArgs(target,target.keyDir??'/config','shell','sh -s',false,key);
   const bin=win?join(process.env.SystemRoot,'System32','OpenSSH','ssh.exe'):'/usr/bin/ssh';
   const env=win?{SystemRoot:process.env.SystemRoot,ProgramData:process.env.ProgramData,USERPROFILE:process.env.USERPROFILE}:{PATH:'/usr/bin:/bin',LC_ALL:'C'};
-  return new Promise(resolve=>{
-    const child=execFile(bin,args,{env,timeout,signal,killSignal:'SIGKILL',maxBuffer:8192,windowsHide:true},(err,stdout,stderr)=>{
+  return withAuth(target,env,auth=>new Promise(resolve=>{
+    const child=execFile(bin,args,{env:auth,timeout,signal,killSignal:'SIGKILL',maxBuffer:8192,windowsHide:true},(err,stdout,stderr)=>{
       if(err && (!Number.isInteger(err.code)||err.code<1||err.code>=255)){
         return resolve({state:'unknown',error:signal.aborted?'REVOKED':sshFailure({code:err.code,killed:err.killed,stderr})});
       }
@@ -25,7 +27,7 @@ export function runCommand(target,key,command,signal,timeout){
     });
     child.stdin.on('error',()=>{});
     child.stdin.end(command+'\n');
-  });
+  }));
 }
 
 // Keys survive a restart. Authority to use them never does.
@@ -74,13 +76,13 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     }
     return s;
   }
-  function open(id,slot,minutes,user=items.get(id)?.ssh?.user){
+  function open(id,slot,minutes,user=items.get(id)?.ssh?.user,password){
     requireAccess(typeof user==='string' && /^[a-z_][a-z0-9_-]{0,39}$/.test(user));
     const t=items.get(id);
-    requireAccess(t?.ssh && visible.has(id) && !active(id) && publicKey(slot));
+    requireAccess(t?.ssh && visible.has(id) && !active(id) && (password===undefined?publicKey(slot):!slot && validPassword(password)));
     requireAccess(status().master,'MASTER_OFF');
     requireAccess([15,60,0].includes(minutes),'INVALID_DURATION',400);
-    const s={token:randomUUID(),start:now(),user,slot,revision:t.revision,controller:new AbortController(),
+    const s={token:randomUUID(),start:now(),user,slot,password,revision:t.revision,controller:new AbortController(),
       until:minutes?now()+minutes*60000:null};
     if(minutes)s.timer=setTimeout(()=>stop(id,'expired'),minutes*60000).unref();
     live.set(id,s);
@@ -88,7 +90,7 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
   }
   function info(id){
     const s=active(id);
-    return s?{session:s.token,ssh_user:s.user,expires:s.until?new Date(s.until).toISOString():null}:undefined;
+    return s?{session:s.token,ssh_user:s.user,auth:s.slot?'key':'password',expires:s.until?new Date(s.until).toISOString():null}:undefined;
   }
   // Ingress accepts a fixed check name, never a script from the browser.
   async function check(id,action,token){
@@ -120,7 +122,8 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
       Buffer.byteLength(text)<=4096 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text.replace(/[\n\t]/g,'')),'INVALID',400);
     requireAccess(!busy.has(id),'BUSY',429);
     const request=randomUUID(),base=items.get(id);
-    const t={...base,ssh:{...base.ssh,user:s.user}};
+    // A session never inherits the diagnostic password, including when the login matches.
+    const t={...base,password:s.password,ssh:{...base.ssh,user:s.user}};
     const event={id,request,source,command:text,user:t.ssh.user};
     record({...event,state:'started'});
     busy.add(id);
@@ -129,7 +132,7 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
       let result;
       try{
         const timeout=s.until?Math.min(30000,Math.max(1,s.until-now())):30000;
-        result=await run(t,path(s.slot),text,s.controller.signal,timeout);
+        result=await run(t,s.slot?path(s.slot):undefined,text,s.controller.signal,timeout);
       }catch{result={state:'unknown',error:'SSH_ERROR'}}
       if(active(id)!==s)result={state:'unknown',error:'REVOKED'};
       record({...event,state:result.state,exit:result.exit,error:result.error});
