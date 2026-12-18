@@ -111,6 +111,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
   const visible=new Map(), changeIds=[],legacy=new Map();
   let db=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{version:1,rows:[],overrides:[],home:'read',rev:randomUUID()};
   db.rev=randomUUID(); // Reject forms left open across restarts.
+  let homeRevision=randomUUID();
   const shell=sessions(root,items,visible,bridgeStatus,log);
   const binding=t=>JSON.stringify([t.ssh.host,t.ssh.port,t.ssh.user,t.keyDir]);
   function getSlot(t){
@@ -118,7 +119,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
     return t.ssh && row?.binding===binding(t)?row.slot:undefined;
   }
   function compile(data){
-    requireValue(data.version===1 && ['read','full'].includes(data.home));
+    requireValue(data.version===1 && ['read','approval','full'].includes(data.home));
     const map=new Map(),ids=new Set(raw.mcp_targets||[]);
     for(const [id,t] of original){
       const o=data.overrides.find(r=>r.id===id);
@@ -222,7 +223,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
         return list();
       }
     }else if(op==='home'){
-      requireValue(['full','read'].includes(input.mode));
+      requireValue(['full','approval','read'].includes(input.mode));
       data.home=input.mode;
     }else if(op==='remove'){
       requireValue(idx!==-1,'LOCKED');
@@ -254,6 +255,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       requireValue(false,'SAVE_FAILED');
     }
     if(op==='edit'||op==='remove')shell.stop(id,'changed');
+    if(op==='home')homeRevision=randomUUID();
     apply(data,compiled);
     if(removeSlot)try{shell.drop(oldSlot)}catch{log({event:'key_cleanup_failed',id})}
     if(op==='remove' && old.keyId)try{removeKeys(root,old)}catch{log({event:'key_cleanup_failed',id})}
@@ -273,5 +275,5 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       return send(200,update(JSON.parse(body)));
     }catch(e){send(400,{error:e.reason||'INVALID_DEVICE'})}
   }
-  return {visible,legacy,changeIds,owns,handler,list,update,shell,get home(){return db.home}};
+  return {visible,legacy,changeIds,owns,handler,list,update,shell,get home(){return db.home},get homeRevision(){return homeRevision}};
 }

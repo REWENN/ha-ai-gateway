@@ -110,6 +110,71 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await run())["error"], "full_access_disabled")
         self.assertEqual(len(self.calls), 1)
 
+    async def test_ha_admin_approval_binds_user_revision_and_exact_payload(self):
+        class Response:
+            status = 200
+
+            def __init__(self, data):
+                self.data = data
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return False
+
+            async def json(self):
+                return self.data
+
+        policy = {"mode": "approval", "revision": "r1"}
+        jobs = []
+
+        def post(url, **kwargs):
+            self.assertTrue(url.endswith("/requests/home"))
+            self.assertEqual(kwargs["headers"]["Authorization"], "Bearer test-key")
+            jobs.append(kwargs["json"])
+            return Response({"request": jobs[-1]["request"], "state": "pending"})
+
+        session = NS(get=lambda *a, **k: Response(policy), post=post)
+        self.enterContext(patch.object(gw, "async_get_clientsession", lambda _: session))
+        call = gw.HomeCallTool(None, self.entry, "test-key")
+        args = NS(tool_args={"tool": "admin", "arguments_json": '{"name":"example"}'})
+
+        async def submit():
+            result = await call.async_call(self.hass, args, self.ctx)
+            self.assertEqual(result.data["state"], "pending")
+            return jobs[-1]
+
+        tools = gw.HomeTool(None, self.entry, "test-key")
+        catalog = await tools.async_call(self.hass, NS(tool_args={}), self.ctx)
+        self.assertEqual(catalog.data["mode"], "approval")
+        self.assertFalse(self.entry.options)
+        job = await submit()
+        self.assertEqual(len(self.calls), 0)
+        self.assertFalse((await call.approved(self.hass, dict(job, arguments_json='{"name":"other"}')))["ok"])
+        self.assertFalse((await call.approved(self.hass, job))["ok"])
+        job = await submit()
+        policy["revision"] = "r2"
+        self.assertFalse((await call.approved(self.hass, job))["ok"])
+        job = await submit()
+        self.user.is_admin = False
+        self.assertFalse((await call.approved(self.hass, job))["ok"])
+        self.user.is_admin = True
+        job = await submit()
+        self.ctx.context.user_id = "bob"
+        self.assertFalse((await call.approved(self.hass, job))["ok"])
+        self.ctx.context.user_id = "alice"
+        job = await submit()
+        self.assertEqual(len(self.calls), 0)
+        result = await call.approved(self.hass, job)
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.calls[0].tool_args, {"name": "example"})
+        self.assertFalse((await call.approved(self.hass, job))["ok"])
+        self.assertEqual(len(self.calls), 1)
+        self.entry.options["full_access"] = True
+        await submit()
+        self.assertEqual(len(self.calls), 1)
+
     async def test_native_entity_roles_and_service_target(self):
         self.enterContext(patch.dict(sys.modules, {"homeassistant.core": NS(Context=NS)}))
         self.user.permissions = NS(check_entity=lambda entity, key: entity == "switch.lab")

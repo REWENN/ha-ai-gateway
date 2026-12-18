@@ -29,13 +29,17 @@ export function validActions(s) {
     s.actions.every(a => typeof a === 'string' && Object.hasOwn(commands,a)) &&
     (s.actions.includes('service') ? validUnit(s.unit) : s.unit === undefined);
 }
+export function builtinCommand(s,action) {
+  if(!s || !validActions(s) || !s.actions.includes(action)) throw Error('DENIED');
+  return action==='service'
+    ? commands.service+' '+s.unit+' --property=ActiveState,SubState,LoadState --no-pager'
+    : commands[action];
+}
 export function sshArgs(t,action,dir='/config') {
   const s = t.ssh;
   if (!s || !validActions(s) || (!s.actions.includes(action) && !Object.hasOwn(s.probes||{},action))) throw Error('DENIED');
   const cmd = Object.hasOwn(s.probes||{},action) ? 'LC_ALL=C '+s.probes[action].join(' ')
-    : action === 'service'
-    ? commands.service+' '+s.unit+' --property=ActiveState,SubState,LoadState --no-pager'
-    : commands[action];
+    : builtinCommand(s,action);
   return connectionArgs(t,dir,t.id,cmd,true);
 }
 export function connectionArgs(t,dir,identity,cmd,noInput,identityPath=dir+'/'+identity+'.key') {

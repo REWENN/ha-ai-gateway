@@ -20,7 +20,7 @@ export function remote(target,dir,payload) {
 }
 
 const knownErrors=['DENIED','STALE','INVALID_TEXT','UNSAFE_FILE','MISSING_FILE','NO_CHANGE','COMMAND_FAILED','VERIFY_FAILED'];
-export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey,shell) {
+export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey,shell,home) {
   if(fullKey!==undefined && !/^[a-f0-9]{64}$/.test(fullKey)) throw Error('INVALID_FULL_KEY');
   function authorizedFull(header) {
     if(!fullKey || typeof header!=='string')return false;
@@ -31,13 +31,15 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
   const view=({digest,revision,...rest})=>rest;
   function state(j,value,error){
     j.state=value;
+    if(j.kind==='admin' && !['pending','running'].includes(value))delete j.text;
     if(error) j.error=error;
     log({at:new Date(now()).toISOString(),request:j.request,source:j.source,mode:j.mode,id:j.id,kind:j.kind,name:j.name,state:value,error});
     return view(j);
   }
   function sweep(){
     for(const j of jobs.values()){
-      if(j.state==='pending' && now()>=Date.parse(j.expires)) state(j,'expired');
+      if(j.state==='pending' && now()>=Date.parse(j.expires))state(j,'expired');
+      if(j.state==='pending' && j.kind==='admin' && !home.allowed(j.revision))state(j,'failed','STALE');
       if(j.state!=='running' && now()>Date.parse(j.expires)+3600000) jobs.delete(j.request);
     }
     while(jobs.size>=64){
@@ -79,12 +81,33 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
       return state(j,'pending');
     }finally{busy.delete(id)}
   }
+  function proposeHome(body){
+    if(!owner||!home||!body||typeof body.revision!=='string'||!home.allowed(body.revision))failure(403,'DENIED');
+    if(jobs.size>=64)failure(429,'BUSY');
+    const {name,arguments_json:text,request,revision}=body;
+    if(typeof name!=='string'||!/^[a-zA-Z0-9_.-]{1,200}$/.test(name)||
+       typeof request!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(request)||
+       typeof text!=='string'||Buffer.byteLength(text)>32768||/[\p{Cf}\p{Cs}]/u.test(text))failure(400,'INVALID');
+    let values;
+    try{values=JSON.parse(text)}catch{failure(400,'INVALID')}
+    if(!values||Array.isArray(values)||typeof values!=='object')failure(400,'INVALID');
+    if(jobs.has(request))failure(409,'DUPLICATE');
+    const j={request,id:'homeassistant',kind:'admin',name,source:'mcp',mode:'approval',
+      detail:'Администрирование Home Assistant · '+name,text,revision,
+      expires:new Date(now()+600000).toISOString()};
+    jobs.set(request,j);
+    return state(j,'pending');
+  }
   async function route(method,path,channel,user,body,authorization){
     sweep();
     const admin=Boolean(owner) && channel==='ingress' && user===owner;
     if(path==='/v1/requests' && method==='GET'){
       if(!admin)failure(403,'OWNER_ONLY');
-      return [...jobs.values()].reverse().map(view);
+      return [...jobs.values()].reverse().map(j=>{const {result,...row}=view(j);return row});
+    }
+    if(path==='/v1/requests/home' && method==='POST'){
+      if(channel!=='mcp'||!authorizedFull(authorization))failure(403,'DENIED');
+      return proposeHome(body);
     }
     if(channel==='mcp' && method==='POST' &&
        ['/v1/requests','/v1/requests/read','/v1/requests/execute'].includes(path)){
@@ -113,6 +136,20 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
     try{return await execute(j)}finally{busy.delete(j.id)}
   }
   async function execute(j){
+    if(j.kind==='admin'){
+      const valid=()=>home.allowed(j.revision) && now()<Date.parse(j.expires);
+      if(!valid())return state(j,'failed','STALE');
+      state(j,'running');
+      try{
+        const answer=await home.dispatch(j,valid);
+        if(answer.ok){
+          if(answer.data)j.result=JSON.parse(answer.data);
+          return state(j,'applied');
+        }
+        if(!answer.unknown)return state(j,'failed','HA_CALL_FAILED');
+      }catch{ /* No automatic replay after a lost response. */ }
+      return state(j,'unknown','VERIFY_MANUALLY');
+    }
     const t=items.get(j.id);
     if(!t || t.revision!==j.revision || t.mode==='read' || (j.mode==='full' && t.mode && t.mode!=='full'))
       return state(j,'failed','STALE');
@@ -131,7 +168,7 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
       let body;
       if(req.method==='POST'){
         const size=Number(req.headers['content-length']||0);
-        if(req.headers['transfer-encoding'] || size>32768)failure(413,'SIZE');
+        if(req.headers['transfer-encoding'] || size>(source==='mcp' && req.url==='/v1/requests/home'?220000:32768))failure(413,'SIZE');
         if(size){
           let raw='';
           req.setEncoding('utf8');

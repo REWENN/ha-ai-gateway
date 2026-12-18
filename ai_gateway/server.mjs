@@ -20,7 +20,7 @@ export function makeHandler(items, execute, source, allowed, page, requests,regi
     };
     if (!allowed(req)) return send(403,{error:'forbidden'});
     if(registry && source==='ingress' && req.url==='/v1/devices')return registry.handler(req,send);
-    if(registry && source==='mcp' && req.url==='/v1/home' && req.method==='GET')return send(200,{mode:registry.home});
+    if(registry && source==='mcp' && req.url==='/v1/home' && req.method==='GET')return send(200,{mode:registry.home,revision:registry.homeRevision});
     if(link && source==='mcp' && req.url==='/v1/bridge')return link.handler(req,send);
     if (requests && req.url.startsWith('/v1/requests'))return requests(req,source,send);
     if (page && req.method==='GET' && req.url==='/') {
@@ -45,6 +45,18 @@ export function makeHandler(items, execute, source, allowed, page, requests,regi
     try {
       if((source==='agent' && !items.has(match[1])) || (restricted && !registry.legacy.has(match[1])))
         return send(403,{state:'denied'});
+      const session=req.headers['x-gateway-session'];
+      if(session!==undefined){
+        if(source!=='ingress'||!registry?.owns(req))return send(403,{state:'denied'});
+        try{
+          const result=await registry.shell.check(match[1],match[2],session);
+          return send(result.state==='error'?502:200,result);
+        }catch(e){
+          if(e.status===429)return send(429,{state:'busy'});
+          if(e.status===403)return send(403,{state:'denied',data:{issues:['SESSION_DENIED']}});
+          return send(500,{state:'error',data:{issues:['SSH_ERROR']}});
+        }
+      }
       const r = await execute(match[1],match[2],source);
       send(({denied:403,busy:429,error:502})[r.state] ?? 200,r);
     } catch { send(500,{error:'internal'}); }
@@ -73,7 +85,10 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
   registry=root?devices(raw,items,root,log,link.status):null;
   const execute = gateway(items,log,(t,a)=>t.entity?link.run(t):run(t,a,t.keyDir??dir));
   const changeIds=registry?.changeIds ?? raw.mcp_changes ?? [];
-  const requests=changes(items,raw.approver_id,(t,p)=>t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p),log,Date.now,changeIds,fullKey,registry?.shell);
+  const requests=changes(items,raw.approver_id,(t,p)=>t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p),log,Date.now,changeIds,fullKey,registry?.shell,registry?{
+    allowed:revision=>registry.home==='approval' && registry.homeRevision===revision,
+    dispatch:(job,valid)=>link.admin(job,valid)
+  }:undefined);
   const [deviceUI,deviceScript]=read(new URL('./devices.html',import.meta.url),'utf8').split('<script>');
   const page = read(new URL('./index.html',import.meta.url),'utf8')
     .replace('<!-- SETUP -->',pair?'<p style="margin-top:32px"><a style="color:#85efcf" href="./setup">Повторное сопряжение с HA</a></p>':'')

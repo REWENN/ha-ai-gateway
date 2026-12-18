@@ -2,7 +2,7 @@ import {execFile,execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {lstatSync,existsSync,readFileSync,mkdirSync,unlinkSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {connectionArgs,sshFailure} from './ssh.mjs';
+import {connectionArgs,sshFailure,analyzeSSH,builtinCommand} from './ssh.mjs';
 
 const win=process.platform==='win32';
 function requireAccess(ok,reason='DENIED',status=403){
@@ -40,7 +40,7 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
   function record(event){
     const {command,...summary}=event;
     const at=new Date(now()).toISOString();
-    log({...summary,source:'mcp',kind:'shell',at});
+    log({...summary,kind:'shell',at});
     const next=[{...event,at},...history.slice(0,199)];
     const temp=file+'.tmp';
     writeFileSync(temp,JSON.stringify(next),{mode:0o600,flush:true});
@@ -90,7 +90,29 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     const s=active(id);
     return s?{session:s.token,ssh_user:s.user,expires:s.until?new Date(s.until).toISOString():null}:undefined;
   }
-  async function execute(body){
+  // Ingress accepts a fixed check name, never a script from the browser.
+  async function check(id,action,token){
+    const s=active(id),target=items.get(id);
+    requireAccess(s && s.token===token);
+    const login=action==='session_login';
+    if(!login)requireAccess(target.actions.includes(action) && target.ssh.actions.includes(action));
+    const text=login?'id -un':builtinCommand(target.ssh,action);
+    const start=now();
+    const r=await execute({id,kind:'shell',name:token,text},'ingress');
+    const info={id,action,request:r.request,at:new Date(start).toISOString(),ms:now()-start,user:s.user};
+    const fail=issue=>({...info,state:'error',data:{issues:[issue]}});
+    if(active(id)!==s)return fail('REVOKED');
+    if(r.state!=='ok')return fail(r.error||'SSH_REMOTE');
+    if(login){
+      if(r.stdout.trim()!==s.user)return fail('SSH_WRONG_USER');
+      return {...info,state:'ok',data:{issues:[]}};
+    }
+    try{
+      const data=analyzeSSH(action,r.stdout);
+      return {...info,state:data.issues.length?'warning':'ok',data};
+    }catch{return fail('SSH_FORMAT')}
+  }
+  async function execute(body,source='mcp'){
     const {id,kind,name,text}=body;
     const s=active(id);
     requireAccess(s && s.token===name && kind==='shell');
@@ -99,7 +121,7 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     requireAccess(!busy.has(id),'BUSY',429);
     const request=randomUUID(),base=items.get(id);
     const t={...base,ssh:{...base.ssh,user:s.user}};
-    const event={id,request,command:text,user:t.ssh.user};
+    const event={id,request,source,command:text,user:t.ssh.user};
     record({...event,state:'started'});
     busy.add(id);
     try{
@@ -114,6 +136,6 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
       return {id,request,kind,...result};
     }finally{busy.delete(id)}
   }
-  return {prepare,drop,publicKey,open,stop,info,execute,history,
+  return {prepare,drop,publicKey,open,stop,info,execute,check,history,
     closeAll(){for(const id of live.keys())stop(id,'disabled')}};
 }

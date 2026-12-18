@@ -10,7 +10,8 @@ import {devices} from '../ai_gateway/devices.mjs';
 import {parseConfig,catalog} from '../ai_gateway/gateway.mjs';
 import {changes} from '../ai_gateway/changes.mjs';
 import {bridge} from '../ai_gateway/bridge.mjs';
-import {mcpHandler} from '../ai_gateway/server.mjs';
+import {randomUUID} from 'node:crypto';
+import {makeHandler,mcpHandler} from '../ai_gateway/server.mjs';
 
 const owner='a'.repeat(32),key='b'.repeat(64);
 const raw={approver_id:owner,mcp_targets:['server1'],mcp_changes:['server1'],targets:[
@@ -245,4 +246,116 @@ test('session login is isolated from diagnostic account',async t=>{
   assert.equal(items.get(id).ssh.user,'observer');
   assert.equal(shell.history[0].user,'maint');
   shell.stop(id);
+});
+
+test('only the owner can explicitly check a live SSH session, with no custom commands or fallback',async t=>{
+  const {root,items,reg}=fixture(t),id='server1',slot='b'.repeat(36),seen=[];
+  const shell=sessions(root,items,reg.visible,()=>({master:true}),()=>{},async (target,k,cmd)=>{
+    seen.push([target.ssh.user,cmd]);
+    return {state:'ok',stdout:cmd==='id -un'?'maint\n':'/dev/lab 100 20 80 20% /'};
+  });
+  shell.prepare(slot);
+  shell.open(id,slot,15,'maint');
+  const token=shell.info(id).session;
+  let standard=0;
+  async function check(action,session=token,user=owner,source='ingress'){
+    const req=input('/v1/check/'+id+'/'+action,undefined,user);
+    req.method='POST';
+    if(session!==null)req.headers['x-gateway-session']=session;
+    const h=makeHandler(items,async()=>{standard++;return {state:'error',data:{issues:['SSH_AUTH']}}},
+      source,()=>true,null,null,{...reg,shell});
+    let code,result;
+    await h(req,{setHeader(){},writeHead(s){code=s},end(body){result=JSON.parse(body)}});
+    return {code,...result};
+  }
+  assert.equal((await check('session_login')).state,'ok');
+  assert.equal((await check('disk')).data.metrics.usedPercent,20);
+  assert.equal((await check('disk',null)).data.issues[0],'SSH_AUTH');
+  for(const path of ['agent','mcp'])assert.equal((await check('disk',token,owner,path)).code,403);
+  assert.equal((await check('disk',token,'another')).code,403);
+  for(const action of ['uptime','probe','whoami','constructor'])assert.equal((await check(action)).code,403);
+  shell.stop(id);
+  assert.equal((await check('disk')).code,403);
+  assert.deepEqual(seen,[['maint','id -un'],['maint','LC_ALL=C df -Pk /']]);
+  assert.equal(standard,1);
+  assert.equal(shell.history[0].source,'ingress');
+});
+test('HA admin proposals require explicit owner approval, expire and never replay',async t=>{
+  const {items,reg,save}=fixture(t);
+  let now=Date.now(),calls=0;
+  const logs=[];
+  const home={
+    allowed:r=>reg.home==='approval'&&reg.homeRevision===r,
+    dispatch:async j=>{calls++;assert.equal(j.text,'{"entity_id":"light.demo"}');return {ok:true,data:'{"changed":true}'}}
+  };
+  const handler=changes(items,owner,null,j=>logs.push(j),()=>now,[],key,null,home);
+  async function call(path,body,source='mcp',user=owner,auth=key){
+    const req=input('/v1/requests'+path,body,user,auth);
+    if(path.endsWith('/approve')||path.endsWith('/reject'))req.method='POST';
+    let answer;
+    await handler(req,source,(code,data)=>answer={code,...data});
+    return answer;
+  }
+  const action=()=>({revision:reg.homeRevision,request:randomUUID(),name:'homeassistant__Demo',
+    arguments_json:'{"entity_id":"light.demo"}'});
+  const request=async()=>'/'+(await call('/home',action())).request;
+  assert.equal((await call('/home',action())).code,403);
+  save('home',{mode:'approval'});
+  assert.equal((await call('/home',action(),'mcp',owner,'wrong')).code,403);
+  for(const source of ['agent','ingress'])assert.equal((await call('/home',action(),source)).code,403);
+  const a=action();
+  assert.equal((await call('/home',a)).state,'pending');
+  assert.equal((await call('/home',a)).code,409);
+  const path='/'+a.request;
+  assert.equal((await call(path)).text,undefined);
+  assert.equal((await call(path,undefined,'ingress')).text,a.arguments_json);
+  assert.equal((await call(path+'/approve')).code,403);
+  assert.equal((await call(path+'/approve',undefined,'ingress','bad')).code,403);
+  assert.equal((await call(path+'/reject',undefined,'ingress')).state,'rejected');
+  assert.equal((await call(path+'/approve',undefined,'ingress')).code,409);
+  const stale=await request();
+  save('home',{mode:'full'});save('home',{mode:'approval'});
+  assert.equal((await call(stale)).error,'STALE');
+  assert.equal((await call(stale+'/approve',undefined,'ingress')).code,409);
+  const expired=await request();
+  now+=600001;
+  assert.equal((await call(expired)).state,'expired');
+  assert.equal((await call(expired+'/approve',undefined,'ingress')).code,409);
+  const fresh=await request();
+  assert.equal(calls,0);
+  assert.equal((await call(fresh+'/approve',undefined,'ingress')).state,'applied');
+  assert.equal((await call(fresh)).result.changed,true);
+  assert.equal((await call(fresh+'/approve',undefined,'ingress')).code,409);
+  assert.equal(calls,1);
+  assert.doesNotMatch(JSON.stringify(logs),/light\.demo/);
+});
+test('authenticated Core bridge dispatches an admin proposal once without enabling full mode',async()=>{
+  const b=bridge(new Map(),key);
+  const request=randomUUID();
+  const next=()=>b.admin({request,revision:'r1',name:'test',text:'{}'},()=>true);
+  const job=next();
+  const poll=async body=>{
+    let answer;
+    await b.handler(input('/v1/bridge',body),(_,data)=>answer=data);
+    return answer;
+  };
+  const op=await poll({full:false});
+  assert.equal(op.request,request);
+  assert.equal(op.action,'admin');
+  assert.equal(op.arguments_json,'{}');
+  assert.equal(b.status().master,false);
+  const second=next();
+  const another=await poll({result:{token:op.token,ok:true,data:'{"done":true}'}});
+  assert.equal((await job).data,'{"done":true}');
+  assert.notEqual(another.token,op.token);
+  const stale=b.admin({request},()=>true);
+  const finish=poll({result:{token:another.token,unknown:true}});
+  assert.equal((await second).unknown,true);
+  const last=await finish;
+  let allow=true;
+  const wake=b.admin({request},()=>allow);
+  allow=false;
+  await poll({result:{token:last.token,ok:false}});
+  assert.equal((await stale).ok,false);
+  assert.equal((await wake).ok,false);
 });

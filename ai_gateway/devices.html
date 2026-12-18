@@ -66,7 +66,7 @@
 <label>Название<input name="label" maxlength="64" required placeholder="Домашний NAS"></label>
 <label>Идентификатор для MCP<input name="id" required pattern="[a-z][a-z0-9_\-]{0,39}" placeholder="home_nas"></label>
 </div>
-<label data-show="common">Подключение<select name="type">
+<label data-show="protocol">Подключение<select name="type">
 <option value="ssh">Сервер Linux / NAS · SSH</option><option value="https">Сайт · HTTPS</option>
 <option value="api">Роутер / API · HTTPS GET</option><option value="native">Объект Home Assistant</option></select></label>
 <div data-show="net" class="cols">
@@ -120,7 +120,7 @@ function renderFields(){
   const type=el('type').value,ssh=type==='ssh',api=type==='api',native=type==='native',edit=!legacy&&!home;
   const auth=el('auth').value;
   const sensor=/^(binary_)?sensor\./.test(el('entity').value.trim());
-  show('common',!home);show('net',edit&&!native);show('port',edit&&(ssh||api));show('auth',edit&&(ssh||api));
+  show('common',!home);show('protocol',!home);show('net',edit&&!native);show('port',edit&&(ssh||api));show('auth',edit&&(ssh||api));
   show('api',edit&&api);show('native',edit&&native);
   show('generate',edit&&ssh&&auth==='generated');show('existing',edit&&ssh&&auth==='existing');
   show('secret',edit&&api&&auth!=='none'); show('user',edit&&(ssh||api&&auth==='basic'));
@@ -133,12 +133,12 @@ function renderFields(){
   if(editing&&ssh){el('auth').disabled=true;if(auth==='generated')for(const k of ['host','port','hostKey','user'])el(k).disabled=true}
   const ro=!home&&(legacy?!editing.mayChange:(api||type==='https'||native&&sensor));
   const opts=el('mode').options;
-  opts[1].disabled=home||ro;opts[2].disabled=ro;
+  opts[1].disabled=ro;opts[2].disabled=ro;
   opts[2].textContent=home?'Полный доступ · администрирование HA':'Без подтверждения';
   opts[3].hidden=opts[3].disabled=home||!ssh||!editing?.published||!!editing?.access;
   if(ro&&el('mode').value!=='shell')el('mode').value='read';
   const session=el('mode').value==='shell',ready=!!editing?.shellKey;
-  $('baseFields').hidden=$('baseFields').disabled=session;
+  $('baseFields').hidden=$('baseFields').disabled=session||home;
   $('shellArea').hidden=$('shellArea').disabled=!session;
   $('removeDevice').hidden=session||!editing?.managed;
   $('sessionKeys').hidden=$('agreeLabel').hidden=el('agree').disabled=!ready;
@@ -150,7 +150,15 @@ function renderFields(){
     $('modeHint').textContent='Используется сохранённое подключение. После сеанса вернётся режим «'+modes[editing.mode]+'». Перезапуск аддона завершает сеанс.';
     return;
   }
-  $('modeHint').textContent=home?'Полный доступ к HA даёт администрирование всей системы, в том числе устройств с другими ограничениями. Требуется также разрешение в интеграции. Для отдельных действий с подтверждением добавьте объект HA.':
+  if(home){
+    $('modeHint').textContent={
+      read:'Административные вызовы через шлюз закрыты. Права отдельных объектов задаются в их карточках.',
+      approval:'Каждый вызов инструмента администрирования HA ждёт вашего решения в разделе «Заявки» до 10 минут. Нужен пользователь MCP с правами администратора. Общий полный доступ можно оставить выключенным.',
+      full:'Включённый общий доступ разрешает администрирование всей системы без подтверждения, включая устройства с отдельными ограничениями.'
+    }[el('mode').value];
+    return;
+  }
+  $('modeHint').textContent=
     !editing&&ssh?'Сначала сохраните сервер. Полный доступ с отдельным логином настраивается после сохранения.':
     editing?.access?'Сохранение завершит активный сеанс SSH. Выберите права, которые останутся после отключения.':
     ro?'Для изменения прав сохраните подключение и откройте его настройки. Доступны только поддерживаемые действия.':
@@ -204,6 +212,7 @@ form.onsubmit=e=>{
     return save({op:'unlock',id:editing.id,user,confirmUser:user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
   }
   if(mode==='full'&&editing?.mode!=='full'&&!confirm(home?'Открыть администрирование всего HA при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
+  if(home&&mode==='approval'&&editing.mode!==mode&&!confirm('Разрешить заявки на администрирование всего HA? Изменение режима аннулирует ожидающие заявки HA.'))return;
   if(home)return save({op:'home',mode});
   const data={id:v('id'),label:v('label'),mode,op:editing?'edit':'add',published:el('published').checked};
   if(legacy)return save({...data,actions:named('diagnostics','action'),commands:named('legacyOps','allow_commands'),files:named('legacyOps','allow_files')});
@@ -247,10 +256,19 @@ function paint(saved){
   clearTimeout(refresh);
   journal(db.history||[]);
   $('onboard').hidden=db.rows.length!==0;
-  if(db.rows.some(d=>d.access))refresh=setTimeout(async()=>{
-    if(dialog.open)return;
-    try{db=await request();paint()}catch{$('policyInfo').textContent='Обновите страницу для проверки прав.'}
-  },10000);
+  scheduleRefresh();
+  function scheduleRefresh(){
+    if(db.rows.some(d=>d.access))refresh=setTimeout(async()=>{
+      if(dialog.open)return;
+      try{
+        const latest=await request();
+        if(dialog.open)return;
+        const snapshot=d=>JSON.stringify([d.rev,d.bridge,d.rows.map(r=>r.access?.session)]);
+        if(snapshot(db)!==snapshot(latest)){db=latest;paint()}
+        else scheduleRefresh();
+      }catch{$('policyInfo').textContent='Обновите страницу для проверки прав.'}
+    },10000);
+  }
   const list=$('devicesList');list.replaceChildren();$('addDevice').hidden=false;
   $('policyInfo').textContent='Полный доступ в интеграции · '+(!db.bridge.online?'связь с HA не подтверждена':db.bridge.master?'включён':'выключен')+' · '+db.rows.length+' из 32 устройств';
   function card(d,subtitle,isHome=false){
@@ -270,11 +288,13 @@ function paint(saved){
         catch(e){$('policyInfo').textContent=e.message;stop.disabled=false}
       };
     }
-    const test=make(buttons,'button','Проверить связь','small primary'),note=make(row,'p','','note');
+    const test=make(buttons,'button',d.access?'Проверить SSH-сеанс':'Проверить связь','small primary'),note=make(row,'p','','note');
     test.onclick=async()=>{
       test.disabled=true;note.className='note';note.textContent='Проверяю…';
-      const action=d.actions.includes('uptime')?'uptime':d.actions[0];
-      try{const r=await check(d.id,action,test);note.textContent=r? (r.state==='ok'?'Связь установлена · '+r.ms+' мс':(r.data?.issues||[r.state]).map(explain).join(' · ')):'Ошибка связи';note.className='note '+(r?.state==='ok'?'ok':'warning')}
+      const action=d.access?'session_login':d.actions.includes('uptime')?'uptime':d.actions[0];
+      try{const r=await check(d.id,action,test,d.access);
+        const success=d.access?'Сеанс SSH подтверждён · '+d.access.ssh_user:'Связь установлена';
+        note.textContent=r?(r.state==='ok'?success+' · '+r.ms+' мс':(r.data?.issues||[states[r.state]||r.state]).map(explain).join(' · ')):'Ошибка связи';note.className='note '+(r?.state==='ok'?'ok':'warning')}
       catch{note.textContent='Проверка не удалась'}finally{test.disabled=false}
     };
     if(d.publicKey){
@@ -286,7 +306,19 @@ function paint(saved){
     }
     const checks=make(row,'details','');make(checks,'summary','Проверки · '+d.actions.length);
     const actions=make(checks,'div','','actions');
-    for(const a of d.actions){const button=make(actions,'button',labels[a]||a,'small');button.onclick=()=>check(d.id,a,button)}
+    const builtin=['disk','inodes','memory','uptime','cpu','failed','service'];
+    if(d.access){
+      make(checks,'p','Встроенные SSH-проверки панели используют открытый сеанс '+d.access.ssh_user+'. Обычные проверки MCP используют ключ диагностики.','muted note');
+      const action=d.actions.includes('uptime')?'uptime':d.actions.find(a=>builtin.includes(a));
+      if(action){
+        const diagnostic=make(checks,'button','Проверить ключ диагностики · '+d.user,'small');
+        diagnostic.onclick=()=>check(d.id,action,diagnostic);
+      }
+    }
+    for(const a of d.actions){
+      const button=make(actions,'button',labels[a]||a,'small');
+      button.onclick=()=>check(d.id,a,button,builtin.includes(a)?d.access:null);
+    }
   }
   card({label:'Home Assistant',mode:db.home},'Встроенное подключение · администрирование',true);
   for(const d of db.rows)card(d,[protocols[d.type],d.id,d.entity||d.host,d.published?'MCP':'Без MCP'].filter(Boolean).join(' · '));
