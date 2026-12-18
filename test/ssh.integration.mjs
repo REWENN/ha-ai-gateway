@@ -1,3 +1,8 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {withAuth,connectionArgs} from '../ai_gateway/ssh.mjs';
+import {remote} from '../ai_gateway/changes.mjs';
+import {sessions as sessionManager} from '../ai_gateway/session.mjs';
 import {runCommand} from '../ai_gateway/session.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +23,8 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const host=generate(), client=generate(), other=generate();
   const trusted=utils.parseKey(client.public);
-  const seen=[];
+  const seen=[],passwordAttempts=[];
+  const password='lab $! \'" with spaces';
   const sessions=new Set();
   let behavior='ok';
   const server=new Server({hostKeys:[host.private]},conn=>{
@@ -26,10 +32,14 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
     conn.on('error',()=>{});
     conn.on('close',()=>sessions.delete(conn));
     conn.on('authentication',ctx=>{
+      if(ctx.method==='password'){
+        passwordAttempts.push(ctx.username);
+        if(ctx.username==='observer' && ctx.password===password)return ctx.accept();
+      }
       if(ctx.method==='publickey' && ctx.username==='observer' &&
          trusted.getPublicSSH().equals(ctx.key.data) &&
          (!ctx.signature || trusted.verify(ctx.blob,ctx.signature)===true)) ctx.accept();
-      else ctx.reject(['publickey']);
+      else ctx.reject(['publickey','password']);
     });
     conn.on('ready',()=>conn.on('session',accept=>{
       const session=accept();
@@ -37,6 +47,12 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
         seen.push(info.command);
         const stream=open();
         stream.on('error',()=>{});
+        if(info.command==='/usr/local/libexec/ha-ai-gateway-ops --stdio'){
+          let input='';
+          stream.on('data',data=>input+=data);
+          stream.on('end',()=>{stream.write(JSON.stringify({name:JSON.parse(input).name}));stream.exit(0);stream.end()});
+          return;
+        }
         if(info.command==='sh -s'){
           let input='';
           stream.on('data',data=>input+=data);
@@ -118,6 +134,55 @@ test('OpenSSH client against an isolated loopback SSH server',{timeout:30000},as
     const count=seen.length;
     key(other);await check('disk','SSH_AUTH');key(client);
     assert.equal(seen.length,count);
+  });
+  await t.test('password via OpenSSH askpass, pinned host, no fallback or stdin collision',async()=>{
+    // On Windows run the Unix helper with Git for Windows' POSIX OpenSSH.
+    const win=process.platform==='win32';
+    if(!win){
+      const target={...items.get('lab'),password,keyDir:dir};
+      assert.equal((await runSSH(target,'disk',{dir})).metrics.usedPercent,10);
+      assert.equal((await runCommand(target,undefined,'pwd',new AbortController().signal,5000)).stdout,'pwd\n');
+      assert.deepEqual(passwordAttempts.splice(0),['observer','observer']);
+    }
+    const bin=win?process.env.HAIG_TEST_SSH:'/usr/bin/ssh';
+    assert.ok(bin,'Set HAIG_TEST_SSH to the POSIX ssh.exe from Git for Windows');
+    const login=async secret=>{
+      const target={...items.get('lab'),password:secret};
+      const args=connectionArgs(target,dir,target.id,'sh -s',false);
+      assert.ok(!args.includes('-i'));
+      assert.ok(!args.join(' ').includes(password));
+      return withAuth(target,win?{SystemRoot:process.env.SystemRoot,HOME:dir}:{PATH:'/usr/bin:/bin'},auth=>{
+        assert.ok(!JSON.stringify(auth).includes(password));
+        const op=promisify(execFile)(bin,args,{env:auth,timeout:6000,windowsHide:true});
+        op.child.stdin.on('error',()=>{});
+        op.child.stdin.end('echo ok\n');
+        return op;
+      });
+    };
+    pin(other);
+    await assert.rejects(login(password),{code:255});
+    assert.equal(passwordAttempts.length,0);
+    pin(host);
+    const count=seen.length;
+    await assert.rejects(login('incorrect'),{code:255});
+    assert.equal(seen.length,count);
+    assert.equal((await login(password)).stdout,'echo ok\n');
+    assert.deepEqual(passwordAttempts,['observer','observer']);
+  });
+  await t.test('one SSH identity for checks, named operations and a gated shell',async()=>{
+    const target={...items.get('lab'),shared:true,keyDir:dir,revision:'shared'};
+    const map=new Map([['lab',target]]);
+    const shell=sessionManager(dir,map,map,()=>({master:true}),()=>{});
+    for(const secret of process.platform==='win32'?[undefined]:[undefined,password]){
+      target.password=secret;
+      assert.equal((await runSSH(target,'disk',{dir})).metrics.usedPercent,10);
+      if(process.platform!=='win32')assert.deepEqual(await remote(target,dir,{name:'note'}),{name:'note'});
+      shell.open('lab',undefined,15,'observer',undefined,true);
+      const cmd={id:'lab',kind:'shell',name:shell.info('lab').session,text:'whoami'};
+      assert.equal((await shell.execute(cmd)).stdout,'whoami\n');
+      shell.stop('lab');
+      await assert.rejects(shell.execute(cmd));
+    }
   });
   await t.test('remote errors are redacted',async()=>{
     behavior='fail';

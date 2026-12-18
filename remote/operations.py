@@ -96,7 +96,11 @@ def process(policy, req):
 def main():
     import fcntl
     os.umask(0o077)
-    require(os.environ.get("SSH_ORIGINAL_COMMAND") == "haig-v1" and os.geteuid() != 0)
+    # The forced-key entry point always checks the original SSH command.
+    original = os.environ.get("SSH_ORIGINAL_COMMAND")
+    forced = len(sys.argv) == 1 and original == "haig-v1"
+    direct = sys.argv[1:] == ["--stdio"] and original is None and bool(os.environ.get("SSH_CONNECTION"))
+    require((forced or direct) and os.geteuid() != 0)
     with POLICY.open() as config:
         # Serialize preview/commit pairs at the point of mutation, across all SSH sessions.
         fcntl.flock(config, fcntl.LOCK_EX)

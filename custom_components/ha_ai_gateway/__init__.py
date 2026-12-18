@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import ssl
+from uuid import uuid4
 from pathlib import Path
 
 import aiohttp
@@ -59,12 +60,14 @@ class GatewayTool(llm.Tool):
         self.user_id = entry.data["user_id"]
         self.full_key = full_key
 
-    async def full(self, hass, context):
+    async def admin(self, hass, context):
         if not _allowed(context, self.user_id):
             return False
         user = await hass.auth.async_get_user(self.user_id)
-        return bool(user and user.is_active and user.is_admin and
-                    self.entry.options.get("full_access") is True)
+        return bool(user and user.is_active and user.is_admin)
+
+    async def full(self, hass, context):
+        return await self.admin(hass, context) and self.entry.options.get("full_access") is True
 
     def request(self, args):
         if args:
@@ -218,27 +221,34 @@ class ExecuteTool(RequestTool):
 class HomeTool(GatewayTool):
     name = "ha_ai_gateway__ha_tools"
     description = (
-        "Full access only. List native HA tool names, or supply tool for its input schema. "
+        "List native HA tools and access mode or supply a tool for its input schema. "
         "Use ha_ai_gateway__ha_call to invoke it."
     )
     parameters = probatio.Schema({probatio.Optional("tool"): str})
     invoke = False
 
-    async def full(self, hass, context):
-        if not await super().full(hass, context):
-            return False
+    async def policy(self, hass, context):
+        if not await self.admin(hass, context):
+            return None
         try:
             async with async_get_clientsession(hass).get(
                 _base(self.entry) + "/home", ssl=self.tls, allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=5)
             ) as response:
-                return (response.status == 200 and (await response.json()).get("mode") == "full"
-                        and await super().full(hass, context))
+                if response.status != 200:
+                    return None
+                policy = await response.json()
+                if policy.get("mode") == "approval" and self.full_key and policy.get("revision"):
+                    return policy
+                if policy.get("mode") == "full" and await self.full(hass, context):
+                    return policy
         except (aiohttp.ClientError, TimeoutError, ValueError, AttributeError):
-            return False
+            return None
+        return None
 
     async def async_call(self, hass, tool_input, llm_context):
-        if not await self.full(hass, llm_context):
+        policy = await self.policy(hass, llm_context)
+        if not policy:
             return llm.ToolResult(data={"error": "full_access_disabled"}, error=True)
         args = tool_input.tool_args
         try:
@@ -246,13 +256,13 @@ class HomeTool(GatewayTool):
                 hass, [llm.LLM_API_ASSIST, llm.LLM_API_HOME_ASSISTANT], llm_context
             )
             if not self.invoke and not args:
-                return llm.ToolResult(data={"tools": [t.name for t in api.tools]})
+                return llm.ToolResult(data={"mode": policy["mode"], "tools": [t.name for t in api.tools]})
             tool = next((t for t in api.tools if t.name == args.get("tool")), None)
             if tool is None:
                 raise ValueError
             if not self.invoke:
                 return llm.ToolResult(data={
-                    "name": tool.name, "description": tool.description,
+                    "name": tool.name, "description": tool.description, "mode": policy["mode"],
                     "read_only": tool.annotations.read_only,
                     "schema": probatio.to_openapi(tool.parameters,
                         custom_serializer=api.custom_serializer, openapi_version="3.1.0"),
@@ -262,10 +272,15 @@ class HomeTool(GatewayTool):
             values = json.loads(args["arguments_json"])
             if not isinstance(values, dict):
                 raise ValueError
-            tool.parameters(values)
-        except (KeyError, ValueError, TypeError, probatio.Invalid, HomeAssistantError):
+            frozen = json.dumps(values, ensure_ascii=False, allow_nan=False, indent=2)
+            if len(frozen.encode()) > 32768:
+                raise ValueError
+            tool.parameters(json.loads(frozen))
+        except (KeyError, ValueError, TypeError, RecursionError, probatio.Invalid, HomeAssistantError):
             return llm.ToolResult(data={"error": "invalid_tool_or_arguments"}, error=True)
-        if not await self.full(hass, llm_context):
+        if policy["mode"] == "approval":
+            return await self.propose(hass, llm_context, policy["revision"], tool.name, frozen)
+        if await self.policy(hass, llm_context) != policy:
             return llm.ToolResult(data={"error": "full_access_disabled"}, error=True)
         return await api.async_call_tool(llm.ToolInput(tool_name=tool.name, tool_args=values))
 
@@ -273,14 +288,78 @@ class HomeTool(GatewayTool):
 class HomeCallTool(HomeTool):
     name = "ha_ai_gateway__ha_call"
     description = (
-        "Full access only. Invoke a native HA tool immediately, including administrative actions. "
-        "Inspect its schema with ha_ai_gateway__ha_tools first. Never retry writes automatically."
+        "Inspect ha_ai_gateway__ha_tools first. In approval mode, submit a native HA action "
+        "for the owner's approval and return the request ID. Check ha_ai_gateway__status. "
+        "In full mode this runs immediately. Never retry writes automatically."
     )
     annotations = WRITE
     invoke = True
     parameters = probatio.Schema({
         probatio.Required("tool"): str, probatio.Required("arguments_json"): str,
     })
+
+
+    def __init__(self, tls, entry, full_key):
+        super().__init__(tls, entry, full_key)
+        self.pending = {}
+
+    async def propose(self, hass, ctx, revision, name, frozen):
+        if len(self.pending) >= 64:
+            return llm.ToolResult(data={"error": "busy"}, error=True)
+        request = str(uuid4())
+        loop = asyncio.get_running_loop()
+        self.pending[request] = (ctx, revision, name, frozen, loop.time() + 600)
+        loop.call_later(600, self.pending.pop, request, None)
+        try:
+            async with async_get_clientsession(hass).post(
+                _base(self.entry) + "/requests/home", ssl=self.tls, allow_redirects=False,
+                headers={"Authorization": "Bearer " + self.full_key, "X-Gateway-Request": "1"},
+                json={"request": request, "revision": revision, "name": name, "arguments_json": frozen},
+                timeout=aiohttp.ClientTimeout(total=10)
+            ) as response:
+                data = await response.json()
+                if response.status == 200 and data.get("request") == request and data.get("state") == "pending":
+                    return llm.ToolResult(data=data)
+        except (aiohttp.ClientError, TimeoutError, ValueError, AttributeError):
+            pass
+        self.pending.pop(request, None)
+        return llm.ToolResult(data={"error": "approval_unavailable"}, error=True)
+
+    async def approved(self, hass, job):
+        """One shot. A job must match a local proposal made in this admin's MCP context."""
+        pending = self.pending.pop(job["request"], None)
+        if not pending:
+            return {"ok": False}
+        ctx, revision, name, frozen, deadline = pending
+        if (revision, name, frozen) != (job.get("revision"), job.get("name"), job.get("arguments_json")):
+            return {"ok": False}
+        try:
+            api = await llm.async_get_api(hass, [llm.LLM_API_ASSIST, llm.LLM_API_HOME_ASSISTANT], ctx)
+            tool = next((t for t in api.tools if t.name == name), None)
+            if not tool:
+                return {"ok": False}
+            tool.parameters(json.loads(frozen))
+            policy = await self.policy(hass, ctx)
+            if (not policy or policy.get("mode") != "approval" or policy.get("revision") != revision
+                    or not await self.admin(hass, ctx) or asyncio.get_running_loop().time() >= deadline):
+                return {"ok": False}
+        except (HomeAssistantError, ValueError, TypeError, KeyError, probatio.Invalid):
+            return {"ok": False}
+        try:
+            async with asyncio.timeout(22):
+                result = await api.async_call_tool(llm.ToolInput(tool_name=name, tool_args=json.loads(frozen)))
+        except Exception:
+            # The action may already have taken effect. Never retry it on another poll.
+            return {"ok": False, "unknown": True}
+        if getattr(result, "error", False):
+            return {"ok": False}
+        try:
+            data = json.dumps(result.data, allow_nan=False)
+            if len(data) <= 16384:
+                return {"ok": True, "data": data}
+        except (ValueError, TypeError, RecursionError):
+            pass
+        return {"ok": True, "data": '{"output_omitted":true}'}
 
 
 class SafeHomeAPI(llm.API):
@@ -339,7 +418,7 @@ async def _entity_action(hass, entry, job):
             "unit": state.attributes.get("unit_of_measurement") if state else None}
 
 
-async def _worker(hass, entry, tls, key):
+async def _worker(hass, entry, tls, key, home_calls):
     """Pull a single operation at a time. Never replay a service call on disconnection."""
     session = async_get_clientsession(hass)
     result = None
@@ -359,7 +438,10 @@ async def _worker(hass, entry, tls, key):
             if not job:
                 continue
             try:
-                outcome = await _entity_action(hass, entry, job)
+                if job.get("action") == "admin":
+                    outcome = await home_calls.approved(hass, job)
+                else:
+                    outcome = await _entity_action(hass, entry, job)
             except (HomeAssistantError, ValueError, KeyError, TypeError, TimeoutError):
                 outcome = {"ok": False}
             result = {"token": job["token"], **outcome}
@@ -385,7 +467,8 @@ async def async_setup_entry(hass, entry):
     home = SafeHomeAPI(hass=hass, id=DOMAIN + "_safe", name="HA AI Gateway · Assist (read only)")
     entry.async_on_unload(llm.async_register_api(hass, home))
     if key:
-        entry.async_create_background_task(hass, _worker(hass, entry, tls, key), "HA AI Gateway devices")
+        home_calls = next(tool for tool in api.tools if isinstance(tool, HomeCallTool))
+        entry.async_create_background_task(hass, _worker(hass, entry, tls, key, home_calls), "HA AI Gateway devices")
 
 
 async def async_remove_entry(hass, entry):

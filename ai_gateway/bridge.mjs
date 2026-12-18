@@ -8,7 +8,7 @@ export function bridge(items,key,onDisable=()=>{}){
     const auth=Buffer.from(req.headers.authorization||''), correct=Buffer.from('Bearer '+key);
     if(!key || auth.length!==correct.length || !timingSafeEqual(auth,correct))
       return send(403,{error:'forbidden'});
-    if(req.method!=='POST' || !(Number(req.headers['content-length'])<=8192))return send(400,{error:'invalid'});
+    if(req.method!=='POST' || !(Number(req.headers['content-length'])<=65536))return send(400,{error:'invalid'});
     try{
       let raw='';req.setEncoding('utf8');
       for await(const part of req)raw+=part;
@@ -16,7 +16,9 @@ export function bridge(items,key,onDisable=()=>{}){
       if(initial || !full || Date.now()-lastSeen>=40000)onDisable();
       lastSeen=Date.now(); master=full===true;
       const job=pending.get(result?.token);
-      if(job?.sent)job.finish(result.ok===true?{ok:true,state:String(result.state).slice(0,200),
+      if(job?.sent && job.valid)job.finish({ok:result.ok===true,unknown:result.unknown===true,
+        data:typeof result.data==='string' && result.data.length<=16384?result.data:undefined});
+      else if(job?.sent)job.finish(result.ok===true?{ok:true,state:String(result.state).slice(0,200),
         unit:typeof result.unit==='string'?result.unit.slice(0,40):undefined}:{ok:false});
       if(![...pending.values()].some(j=>!j.sent)){
         if(notify)return send(409,{error:'busy'});
@@ -27,7 +29,7 @@ export function bridge(items,key,onDisable=()=>{}){
       }
       for(const j of pending.values()){
         if(j.sent)continue;
-        if(items.get(j.target.id)?.revision!==j.target.revision){j.finish({ok:false});continue}
+        if(j.valid?!j.valid():items.get(j.target.id)?.revision!==j.target.revision){j.finish({ok:false});continue}
         j.sent=true;
         return send(200,j.payload);
       }
@@ -41,6 +43,20 @@ export function bridge(items,key,onDisable=()=>{}){
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{pending.delete(token);reject(Error('TIMEOUT'))},17000);
       pending.set(token,{target,payload:{token,action,entity:target.entity,mode:target.mode,direct},
+        finish(result){clearTimeout(timer);pending.delete(token);resolve(result)}});
+      notify?.();
+    });
+  }
+  function admin(job,valid){
+    if(!key||pending.size>=8||!valid())return Promise.resolve({ok:false});
+    const token=randomUUID();
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{
+        const unknown=pending.get(token)?.sent===true;
+        pending.delete(token);resolve({ok:false,unknown});
+      },30000);
+      pending.set(token,{valid,payload:{token,action:'admin',request:job.request,revision:job.revision,
+        name:job.name,arguments_json:job.text},
         finish(result){clearTimeout(timer);pending.delete(token);resolve(result)}});
       notify?.();
     });
@@ -59,5 +75,5 @@ export function bridge(items,key,onDisable=()=>{}){
     const r=await invoke(t,p.name,p.direct);
     return r.ok?{applied:true}:{error:'COMMAND_FAILED'};
   }
-  return {handler,run,operation,status:()=>({online:Date.now()-lastSeen<40000,master:master && Date.now()-lastSeen<40000})};
+  return {handler,run,operation,admin,status:()=>({online:Date.now()-lastSeen<40000,master:master && Date.now()-lastSeen<40000})};
 }

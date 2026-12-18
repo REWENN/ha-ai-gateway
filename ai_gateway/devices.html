@@ -53,20 +53,25 @@
 <fieldset id="shellArea" hidden disabled>
 <legend>Сеанс SSH</legend>
 <strong id="shellTarget"></strong>
+<small id="sharedHint" hidden>Единая учётная запись. Будут использованы сохранённые реквизиты подключения. Права sudo определяет сервер.</small>
+<fieldset id="splitLogin"><legend>Отдельная учётная запись</legend>
+<label>Вход для сеанса<select name="shellAuth"><option value="key">Отдельный SSH-ключ</option><option value="password">Логин и пароль</option></select></label>
 <label>Логин для полного доступа<input name="shellUser" required maxlength="40" pattern="[a-z_][a-z0-9_\-]{0,39}" autocomplete="off"></label>
-<small>Только для SSH-сеанса. Остальные подключения сохраняют свой логин. Права sudo зависят от настроек сервера.</small>
+<label id="sessionPassword" hidden>Пароль для сеанса<input type="password" name="shellPassword" autocomplete="new-password" maxlength="1024" required disabled>
+<small>Действует только в этом сеансе. Шлюз держит пароль в памяти до отключения. Пароль диагностики не подставляется.</small></label>
+<small>Только для SSH-сеанса. Остальные подключения сохраняют свой логин. Права sudo зависят от настроек сервера.</small></fieldset>
 <p class="danger">Все MCP-клиенты привязанной учётной записи смогут выполнять любые команды с правами этого пользователя, включая удаление данных. Выбранные операции не ограничивают SSH. Команды видны в журнале. Не вводите секреты.</p>
 <label>Когда отключить<select name="minutes"><option value="15">Через 15 минут</option><option value="60">Через час</option><option value="0">Вручную</option></select></label>
 <div id="sessionKeys"><label>Открытый ключ для отдельного входа SSH<textarea class="keys" id="shellPublic" rows="3" readonly></textarea></label>
 <small>Добавьте этот ключ в authorized_keys пользователя полного доступа, сохранив ограничения других ключей. Подключение использует sh -s.</small></div>
-<label id="agreeLabel"><input type="checkbox" name="agree" required> Ключ установлен. Разрешаю любые команды на этом сервере без подтверждения.</label>
+<label id="agreeLabel"><input type="checkbox" name="agree" required> Разрешаю любые команды на этом сервере без подтверждения.</label>
 </fieldset>
 <fieldset id="baseFields" style="border:0;padding:0;gap:14px">
 <div class="cols" data-show="common">
 <label>Название<input name="label" maxlength="64" required placeholder="Домашний NAS"></label>
 <label>Идентификатор для MCP<input name="id" required pattern="[a-z][a-z0-9_\-]{0,39}" placeholder="home_nas"></label>
 </div>
-<label data-show="common">Подключение<select name="type">
+<label data-show="protocol">Подключение<select name="type">
 <option value="ssh">Сервер Linux / NAS · SSH</option><option value="https">Сайт · HTTPS</option>
 <option value="api">Роутер / API · HTTPS GET</option><option value="native">Объект Home Assistant</option></select></label>
 <div data-show="net" class="cols">
@@ -81,8 +86,14 @@
 </div>
 <label data-show="secret"><span id="secretTitle"></span><input type="password" name="secret" autocomplete="new-password" maxlength="2048"><small id="secretHint"></small></label>
 <label data-show="generate">Публичный ключ сервера SSH<textarea name="hostKey" required rows="3" maxlength="1500" placeholder="ssh-ed25519 AAAA…"></textarea>
-<small>Сверьте ключ на сервере в /etc/ssh/ssh_host_ed25519_key.pub. После сохранения разверните «Открытые ключи» и установите ключи клиента на сервере.</small></label>
+<small>Это ключ самого сервера из /etc/ssh/ssh_host_ed25519_key.pub. Он нужен и при входе по паролю, чтобы убедиться в подлинности сервера.</small>
+<small id="installKeys">После сохранения разверните «Открытые ключи» и установите ключи клиента на сервере.</small></label>
 <small data-show="existing">Нужны заранее подготовленные файлы &lt;id&gt;.key и known_hosts в конфигурации аддона. Для заявок нужен отдельный &lt;id&gt;.ops.key.</small>
+<details data-show="accounts" id="accounts">
+<summary>Расширенные настройки SSH</summary>
+<label style="margin:12px 0 6px"><input type="checkbox" name="separate"> Раздельные учётные записи</label>
+<small id="accountHint"></small>
+</details>
 <fieldset data-show="checks"><legend>Доступные проверки</legend><div class="cols" id="diagnostics"></div>
 <label data-show="unit">Служба systemd<input name="unit" placeholder="caddy.service" required></label></fieldset>
 <fieldset data-show="operations"><legend>Операции на сервере</legend>
@@ -120,38 +131,66 @@ function renderFields(){
   const type=el('type').value,ssh=type==='ssh',api=type==='api',native=type==='native',edit=!legacy&&!home;
   const auth=el('auth').value;
   const sensor=/^(binary_)?sensor\./.test(el('entity').value.trim());
-  show('common',!home);show('net',edit&&!native);show('port',edit&&(ssh||api));show('auth',edit&&(ssh||api));
+  show('common',!home);show('protocol',!home);show('net',edit&&!native);show('port',edit&&(ssh||api));show('auth',edit&&(ssh||api));
   show('api',edit&&api);show('native',edit&&native);
-  show('generate',edit&&ssh&&auth==='generated');show('existing',edit&&ssh&&auth==='existing');
-  show('secret',edit&&api&&auth!=='none'); show('user',edit&&(ssh||api&&auth==='basic'));
-  $('secretTitle').textContent=auth==='basic'?'Пароль':'Токен Bearer';
-  $('secretHint').textContent=editing?.hasSecret?'Оставьте пустым для сохранения. При смене адреса введите заново.':'Хранится только в данных аддона.';
+  const password=ssh&&auth==='password';
+  $('installKeys').hidden=password;
+  show('generate',edit&&ssh&&auth!=='existing');show('existing',edit&&ssh&&auth==='existing');
+  show('secret',edit&&(password||api&&auth!=='none'));
+  el('secret').required=!el('secret').disabled&&!(editing?.hasSecret&&editing.auth===auth); show('user',edit&&(ssh||api&&auth==='basic'));
+  $('secretTitle').textContent=password||auth==='basic'?'Пароль':'Токен Bearer';
+  $('secretHint').textContent=(editing?.hasSecret&&editing.auth===auth?'Оставьте пустым для сохранения. При смене адреса, логина или ключа сервера введите заново. ':'')+'Сохраняется без шифрования в закрытых данных приложения и может попасть в резервную копию.';
+  show('accounts',!home&&ssh);
+  const split=el('separate').checked;
+  const changed=!!editing&&ssh&&!home&&editing.shared===split;
+  $('accountHint').textContent=changed?'Сохраните изменения перед открытием SSH-сеанса.':
+    split?'Отдельный логин и ключ или пароль для полного доступа можно выбрать при открытии сеанса. При входе по ключам для именованных операций используется отдельный ключ.':
+    'Один логин и ключ или пароль для проверок, операций и полного сеанса. Доступ ограничивается шлюзом. Сам сеанс включается отдельно.';
+  $('installKeys').textContent=split?'После сохранения разверните «Открытые ключи» и установите ключи клиента на сервере.':'После сохранения добавьте открытый ключ шлюза в authorized_keys выбранного пользователя.';
   show('checks',!home&&(ssh||legacy));show('unit',edit&&ssh&&named('diagnostics','action').includes('service'));
   show('operations',edit&&ssh);show('legacyPolicy',legacy&&!!editing.policy);show('publish',legacy);
   show('entityOps',edit&&native&&!sensor);
   el('id').disabled=!!editing;el('type').disabled=!!editing;
-  if(editing&&ssh){el('auth').disabled=true;if(auth==='generated')for(const k of ['host','port','hostKey','user'])el(k).disabled=true}
+  if(edit&&ssh&&editing){
+    el('auth').querySelector('[value=existing]').disabled=editing.auth!=='existing';
+    if(auth==='generated'&&editing.auth===auth)for(const k of ['host','port','hostKey','user'])el(k).disabled=true;
+  }
   const ro=!home&&(legacy?!editing.mayChange:(api||type==='https'||native&&sensor));
   const opts=el('mode').options;
-  opts[1].disabled=home||ro;opts[2].disabled=ro;
+  opts[1].disabled=ro;opts[2].disabled=ro;
   opts[2].textContent=home?'Полный доступ · администрирование HA':'Без подтверждения';
-  opts[3].hidden=opts[3].disabled=home||!ssh||!editing?.published||!!editing?.access;
+  opts[3].hidden=opts[3].disabled=home||!ssh||!editing?.published||!!editing?.access||changed;
   if(ro&&el('mode').value!=='shell')el('mode').value='read';
-  const session=el('mode').value==='shell',ready=!!editing?.shellKey;
-  $('baseFields').hidden=$('baseFields').disabled=session;
+  const session=el('mode').value==='shell',byPassword=el('shellAuth').value==='password';
+  const shared=editing?.shared===true;
+  const ready=shared||byPassword||!!editing?.shellKey;
+  $('sharedHint').hidden=!shared;
+  $('splitLogin').hidden=$('splitLogin').disabled=shared;
+  $('sessionPassword').hidden=el('shellPassword').disabled=!byPassword;
+  $('baseFields').hidden=$('baseFields').disabled=session||home;
   $('shellArea').hidden=$('shellArea').disabled=!session;
-  $('removeDevice').hidden=session||!editing?.managed;
-  $('sessionKeys').hidden=$('agreeLabel').hidden=el('agree').disabled=!ready;
+  $('removeDevice').hidden=session||!editing||home;
+  $('sessionKeys').hidden=shared||byPassword||!ready;
+  $('agreeLabel').hidden=el('agree').disabled=!ready;
   $('shellPublic').value=editing?.shellKey||'';
-  $('shellTarget').textContent=editing?el('shellUser').value+'@'+editing.host+' · '+editing.id:'';
+  if(!session)el('shellPassword').value='';
+  $('shellTarget').textContent=editing?(shared?editing.user:el('shellUser').value)+'@'+editing.host+' · '+editing.id:'';
   $('saveDevice').textContent=session?(ready?'Открыть полный доступ':'Создать отдельный ключ'):'Сохранить';
   $('saveDevice').classList.toggle('stop',session&&ready);
   if(session){
     $('modeHint').textContent='Используется сохранённое подключение. После сеанса вернётся режим «'+modes[editing.mode]+'». Перезапуск аддона завершает сеанс.';
     return;
   }
-  $('modeHint').textContent=home?'Полный доступ к HA даёт администрирование всей системы, в том числе устройств с другими ограничениями. Требуется также разрешение в интеграции. Для отдельных действий с подтверждением добавьте объект HA.':
-    !editing&&ssh?'Сначала сохраните сервер. Полный доступ с отдельным логином настраивается после сохранения.':
+  if(home){
+    $('modeHint').textContent={
+      read:'Административные вызовы через шлюз закрыты. Права отдельных объектов задаются в их карточках.',
+      approval:'Каждый вызов инструмента администрирования HA ждёт вашего решения в разделе «Заявки» до 10 минут. Нужен пользователь MCP с правами администратора. Общий полный доступ можно оставить выключенным.',
+      full:'Включённый общий доступ разрешает администрирование всей системы без подтверждения, включая устройства с отдельными ограничениями.'
+    }[el('mode').value];
+    return;
+  }
+  $('modeHint').textContent=
+    !editing&&ssh?'Сначала сохраните сервер. По умолчанию для всех режимов используется одна учётная запись. Полный сеанс включается отдельно.':
     editing?.access?'Сохранение завершит активный сеанс SSH. Выберите права, которые останутся после отключения.':
     ro?'Для изменения прав сохраните подключение и откройте его настройки. Доступны только поддерживаемые действия.':
     el('mode').value==='full'?'Только выбранные операции. Если общий переключатель выключен, изменения идут через заявки.':
@@ -161,7 +200,7 @@ function protocol(){
   const type=el('type').value,ssh=type==='ssh';
   el('port').value=ssh?22:443;
   el('auth').replaceChildren();
-  for(const [id,title] of (ssh?[['generated','Новые SSH-ключи'],['existing','Готовые SSH-ключи']]:[['none','Без авторизации'],['bearer','Bearer'],['basic','Логин и пароль']]))el('auth').add(new Option(title,id));
+  for(const [id,title] of (ssh?[['generated','Новые SSH-ключи'],['existing','Готовые SSH-ключи'],['password','Логин и пароль']]:[['none','Без авторизации'],['bearer','Bearer'],['basic','Логин и пароль']]))el('auth').add(new Option(title,id));
   el('secret').value='';el('mode').value='read';
 }
 function open(d,isHome=false){
@@ -175,7 +214,10 @@ function open(d,isHome=false){
   for(const k of ['commands','files'])el(k).value=(d?.[k]||[]).join(', ');
   el('on').checked=!!d?.commands?.includes('turn_on');el('off').checked=!!d?.commands?.includes('turn_off');
   el('published').checked=d?.published??true;
+  el('separate').checked=d?.shared===false;
+  $('accounts').open=false;
   el('shellUser').value=d?.shellUser||d?.user||'';
+  el('shellAuth').value=d?.auth==='password'&&!d.shellKey?'password':'key';
   $('diagnostics').replaceChildren();$('legacyOps').replaceChildren();
   for(const a of d?.available||['service','disk','memory','uptime','inodes','failed','cpu'])
     choice('diagnostics','action',a,labels[a]||a,(d?.actions||['uptime','disk']).includes(a));
@@ -198,14 +240,21 @@ form.onsubmit=e=>{
   e.preventDefault();
   const v=k=>el(k).value.trim(),mode=v('mode'),type=v('type');
   if(mode==='shell'){
-    if(!editing.shellKey)return prepare();
+    if(editing.shared)return save({op:'unlock',id:editing.id,auth:'shared',confirm:el('agree').checked,minutes:Number(v('minutes'))});
+    const auth=v('shellAuth');
+    if(auth==='key'&&!editing.shellKey)return prepare();
     const user=v('shellUser');
-    if(user!==editing.shellUser&&!confirm('Использовать отдельный ключ для '+user+'@'+editing.host+'? Проверьте, кому доступен этот ключ на сервере.'))return;
-    return save({op:'unlock',id:editing.id,user,confirmUser:user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
+    if(auth==='key'&&user!==editing.shellUser&&!confirm('Использовать отдельный ключ для '+user+'@'+editing.host+'? Проверьте, кому доступен этот ключ на сервере.'))return;
+    return save({op:'unlock',id:editing.id,user,auth,secret:auth==='password'?el('shellPassword').value:undefined,confirmUser:user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
   }
   if(mode==='full'&&editing?.mode!=='full'&&!confirm(home?'Открыть администрирование всего HA при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
+  if(home&&mode==='approval'&&editing.mode!==mode&&!confirm('Разрешить заявки на администрирование всего HA? Изменение режима аннулирует ожидающие заявки HA.'))return;
   if(home)return save({op:'home',mode});
   const data={id:v('id'),label:v('label'),mode,op:editing?'edit':'add',published:el('published').checked};
+  if(type==='ssh'){
+    data.shared=!el('separate').checked;
+    if(editing&&!editing.shared&&data.shared&&!confirm('Использовать вход '+(legacy?editing.user:v('user'))+' для всех режимов, включая операции и полный сеанс? Прежние отдельные ключи сохранятся. Полный сеанс включается вручную.'))return;
+  }
   if(legacy)return save({...data,actions:named('diagnostics','action'),commands:named('legacyOps','allow_commands'),files:named('legacyOps','allow_files')});
   Object.assign(data,{type,commands:[],files:[],actions:['https']});
   if(type==='native'){
@@ -217,6 +266,11 @@ form.onsubmit=e=>{
   }else data.host=v('host');
   if(type==='api'||type==='ssh')Object.assign(data,{auth:v('auth'),port:Number(v('port')),user:v('user')});
   if(type==='api')Object.assign(data,{path:v('path'),secret:el('secret').value});
+  if(type==='ssh'&&data.auth==='password')data.secret=el('secret').value;
+  if(type==='ssh'&&editing&&data.auth!==editing.auth){
+    if(!confirm('Сменить способ входа для '+editing.id+'? Шлюз удалит прежние учётные данные и созданные для этого устройства ключи. Ключи на сервере останутся.'))return;
+    data.changeAuth=true;
+  }
   if(type==='ssh')Object.assign(data,{actions:named('diagnostics','action'),unit:v('unit'),files:split(v('files')),commands:split(v('commands')),hostKey:v('hostKey').split(/\s+/).slice(0,2).join(' ')});
   save(data);
 };
@@ -247,10 +301,19 @@ function paint(saved){
   clearTimeout(refresh);
   journal(db.history||[]);
   $('onboard').hidden=db.rows.length!==0;
-  if(db.rows.some(d=>d.access))refresh=setTimeout(async()=>{
-    if(dialog.open)return;
-    try{db=await request();paint()}catch{$('policyInfo').textContent='Обновите страницу для проверки прав.'}
-  },10000);
+  scheduleRefresh();
+  function scheduleRefresh(){
+    if(db.rows.some(d=>d.access))refresh=setTimeout(async()=>{
+      if(dialog.open)return;
+      try{
+        const latest=await request();
+        if(dialog.open)return;
+        const snapshot=d=>JSON.stringify([d.rev,d.bridge,d.rows.map(r=>r.access?.session)]);
+        if(snapshot(db)!==snapshot(latest)){db=latest;paint()}
+        else scheduleRefresh();
+      }catch{$('policyInfo').textContent='Обновите страницу для проверки прав.'}
+    },10000);
+  }
   const list=$('devicesList');list.replaceChildren();$('addDevice').hidden=false;
   $('policyInfo').textContent='Полный доступ в интеграции · '+(!db.bridge.online?'связь с HA не подтверждена':db.bridge.master?'включён':'выключен')+' · '+db.rows.length+' из 32 устройств';
   function card(d,subtitle,isHome=false){
@@ -270,38 +333,69 @@ function paint(saved){
         catch(e){$('policyInfo').textContent=e.message;stop.disabled=false}
       };
     }
-    const test=make(buttons,'button','Проверить связь','small primary'),note=make(row,'p','','note');
+    const test=make(buttons,'button',d.access?'Проверить SSH-сеанс':'Проверить связь','small primary'),note=make(row,'p','','note');
     test.onclick=async()=>{
       test.disabled=true;note.className='note';note.textContent='Проверяю…';
-      const action=d.actions.includes('uptime')?'uptime':d.actions[0];
-      try{const r=await check(d.id,action,test);note.textContent=r? (r.state==='ok'?'Связь установлена · '+r.ms+' мс':(r.data?.issues||[r.state]).map(explain).join(' · ')):'Ошибка связи';note.className='note '+(r?.state==='ok'?'ok':'warning')}
+      const action=d.access?'session_login':d.actions.includes('uptime')?'uptime':d.actions[0];
+      try{const r=await check(d.id,action,test,d.access);
+        const success=d.access?'Сеанс SSH подтверждён · '+d.access.ssh_user:'Связь установлена';
+        note.textContent=r?(r.state==='ok'?success+' · '+r.ms+' мс':(r.data?.issues||[states[r.state]||r.state]).map(explain).join(' · ')):'Ошибка связи';note.className='note '+(r?.state==='ok'?'ok':'warning')}
       catch{note.textContent='Проверка не удалась'}finally{test.disabled=false}
     };
+    const remove=make(buttons,'button','Удалить','small error');
+    remove.onclick=()=>removeDevice(d,remove);
     if(d.publicKey){
       const key=make(row,'details','');key.open=d.id===saved;
-      make(key,'summary','Открытые ключи');
-      for(const [name,value] of [['Диагностика',d.publicKey],['Операции · только для принудительного обработчика',d.opsPublicKey]]){
+      make(key,'summary',d.shared?'Открытый ключ':'Открытые ключи');
+      for(const [name,value] of [[d.shared?'Единый ключ · '+d.user:'Диагностика',d.publicKey],['Операции · только для принудительного обработчика',d.opsPublicKey]]){
+        if(!value)continue;
         make(key,'small',name);const box=make(key,'textarea','','keys');box.value=value;box.readOnly=true;box.onclick=()=>box.select();
       }
     }
     const checks=make(row,'details','');make(checks,'summary','Проверки · '+d.actions.length);
     const actions=make(checks,'div','','actions');
-    for(const a of d.actions){const button=make(actions,'button',labels[a]||a,'small');button.onclick=()=>check(d.id,a,button)}
+    const builtin=['disk','inodes','memory','uptime','cpu','failed','service'];
+    if(d.access&&!d.shared){
+      make(checks,'p','Встроенные SSH-проверки панели используют открытый сеанс '+d.access.ssh_user+'. Обычные проверки MCP используют отдельное подключение диагностики.','muted note');
+      const action=d.actions.includes('uptime')?'uptime':d.actions.find(a=>builtin.includes(a));
+      if(action){
+        const diagnostic=make(checks,'button','Проверить диагностику · '+d.user,'small');
+        diagnostic.onclick=()=>check(d.id,action,diagnostic);
+      }
+    }
+    for(const a of d.actions){
+      const button=make(actions,'button',labels[a]||a,'small');
+      button.onclick=()=>check(d.id,a,button,builtin.includes(a)?d.access:null);
+    }
   }
   card({label:'Home Assistant',mode:db.home},'Встроенное подключение · администрирование',true);
-  for(const d of db.rows)card(d,[protocols[d.type],d.id,d.entity||d.host,d.published?'MCP':'Без MCP'].filter(Boolean).join(' · '));
+  for(const d of db.rows)card(d,[protocols[d.type],d.type==='ssh'?(d.shared?'Единый вход · '+d.user:'Раздельный вход'):null,d.auth==='password'?'Пароль':null,d.id,d.entity||d.host,d.published?'MCP':'Без MCP'].filter(Boolean).join(' · '));
 }
 $('addDevice').onclick=()=>open(null);
 $('closeDevice').onclick=()=>dialog.close();
-dialog.onclose=()=>{el('secret').value='';if(db.rows.some(d=>d.access))paint()};
-$('removeDevice').onclick=()=>{if(confirm('Удалить '+editing.label+' из шлюза вместе с созданными для него ключами? На сервере останется открытый ключ.'))save({op:'remove',id:editing.id})};
+dialog.onclose=()=>{el('secret').value=el('shellPassword').value='';if(db.rows.some(d=>d.access))paint()};
+async function removeDevice(d,button){
+  const detail=d.managed?'Шлюз удалит сохранённые реквизиты и созданные для устройства ключи.':'Запись из targets.json будет исключена из шлюза и после перезапуска. Исходный файл останется на месте.';
+  const warning=(d.access?'Активный SSH-сеанс закроется. ':'')+detail+' Само устройство и его настройки останутся без изменений.';
+  if(!confirm('Удалить «'+d.label+'» ('+d.id+') из HA AI Gateway?\n\n'+warning))return;
+  button.disabled=true;
+  try{
+    db=await request({op:'remove',id:d.id,removeImported:!d.managed,rev:db.rev});
+    if(dialog.open)dialog.close();
+    paint();loadQueue();
+  }catch(e){(dialog.open?$('deviceError'):$('policyInfo')).textContent=e.message}
+  finally{button.disabled=false}
+}
+$('removeDevice').onclick=()=>removeDevice(editing,$('removeDevice'));
 form.onchange=e=>{
   if(e.target===el('type'))protocol();
-  if(e.target===el('mode')||e.target===el('minutes'))el('agree').checked=false;
+  if(e.target===el('auth'))el('secret').value='';
+  if(e.target===el('shellAuth')||e.target===el('mode'))el('shellPassword').value='';
+  if(e.target===el('shellAuth')||e.target===el('mode')||e.target===el('minutes'))el('agree').checked=false;
   renderFields();
 };
 el('entity').oninput=renderFields;
-el('shellUser').oninput=()=>{el('agree').checked=false;renderFields()};
+el('shellUser').oninput=()=>{el('shellPassword').value='';el('agree').checked=false;renderFields()};
 request().then(j=>{db=j;paint()}).catch(()=>{$('policyInfo').textContent='Управление устройствами доступно только назначенному владельцу HA.';$('fallback').hidden=false});
 })();
 </script>

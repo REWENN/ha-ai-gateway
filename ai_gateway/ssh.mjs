@@ -1,9 +1,41 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstatSync } from 'node:fs';
+import {createServer} from 'node:net';
+import {randomUUID} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {once} from 'node:events';
+import { lstatSync, mkdtempSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const exec = promisify(execFile);
+export function validPassword(value){
+  return typeof value==='string' && value.length>0 && Buffer.byteLength(value)<=1024 && !/[\p{Cc}\p{Cs}]/u.test(value);
+}
+
+// One private socket per invocation. Keep credentials out of argv, env, stdin and temp files.
+export async function withAuth(t,env,invoke){
+  if(t.password===undefined)return invoke(env);
+  if(!validPassword(t.password))throw Object.assign(Error('Missing password'),{code:'SSH_CONFIG'});
+  const win=process.platform==='win32';
+  const dir=win?null:mkdtempSync('/tmp/haig-');
+  const path=win?'\\\\.\\pipe\\haig-'+randomUUID():join(dir,'password');
+  let sent=false;
+  const server=createServer(socket=>{
+    socket.on('error',()=>{});
+    if(sent)return socket.destroy();
+    sent=true;
+    socket.end(t.password+'\n');
+  });
+  try{
+    server.listen(path);
+    await once(server,'listening');
+    return await invoke({...env,SSH_ASKPASS:fileURLToPath(new URL('./askpass.mjs',import.meta.url)),
+      SSH_ASKPASS_REQUIRE:'force',HAIG_ASKPASS_SOCKET:path,DISPLAY:':0',PATH:win?process.env.PATH:'/usr/local/bin:/usr/bin:/bin'});
+  }finally{
+    server.close();
+    if(dir)rmdirSync(dir);
+  }
+}
 const commands = Object.freeze({
   disk: 'LC_ALL=C df -Pk /',
   inodes: 'LC_ALL=C df -Pi /',
@@ -29,23 +61,30 @@ export function validActions(s) {
     s.actions.every(a => typeof a === 'string' && Object.hasOwn(commands,a)) &&
     (s.actions.includes('service') ? validUnit(s.unit) : s.unit === undefined);
 }
+export function builtinCommand(s,action) {
+  if(!s || !validActions(s) || !s.actions.includes(action)) throw Error('DENIED');
+  return action==='service'
+    ? commands.service+' '+s.unit+' --property=ActiveState,SubState,LoadState --no-pager'
+    : commands[action];
+}
 export function sshArgs(t,action,dir='/config') {
   const s = t.ssh;
   if (!s || !validActions(s) || (!s.actions.includes(action) && !Object.hasOwn(s.probes||{},action))) throw Error('DENIED');
   const cmd = Object.hasOwn(s.probes||{},action) ? 'LC_ALL=C '+s.probes[action].join(' ')
-    : action === 'service'
-    ? commands.service+' '+s.unit+' --property=ActiveState,SubState,LoadState --no-pager'
-    : commands[action];
+    : builtinCommand(s,action);
   return connectionArgs(t,dir,t.id,cmd,true);
 }
 export function connectionArgs(t,dir,identity,cmd,noInput,identityPath=dir+'/'+identity+'.key') {
   const s=t.ssh;
   const known = dir.replaceAll('\\','/')+'/known_hosts';
-  return ['-F','none','-T',...(noInput?['-n']:[]),'-o','BatchMode=yes','-o','IdentitiesOnly=yes',
+  const password=t.password!==undefined;
+  return ['-F','none','-T',...(noInput?['-n']:[]),'-o',password?'BatchMode=no':'BatchMode=yes','-o','IdentitiesOnly=yes',
     '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile="'+known+'"',
     '-o','GlobalKnownHostsFile=none','-o','UpdateHostKeys=no','-o','ClearAllForwardings=yes',
     '-o','IdentityAgent=none','-o','ForwardAgent=no','-o','ConnectTimeout=6',
-    '-o','PreferredAuthentications=publickey','-i',identityPath,
+    ...(password?['-o','PreferredAuthentications=password','-o','PubkeyAuthentication=no',
+      '-o','NumberOfPasswordPrompts=1','-o','KbdInteractiveAuthentication=no']:
+      ['-o','PreferredAuthentications=publickey','-i',identityPath]),
     '-p',String(s.port),s.user+'@'+s.host,cmd];
 }
 export function sshFailure(e) {
@@ -103,16 +142,18 @@ export function analyzeSSH(action,raw) {
 export async function runSSH(t,action,{dir='/config',timeout=14000}={}) {
   const args=sshArgs(t,action,dir);
   try {
-    const key=lstatSync(join(dir,t.id+'.key'));
+    if(t.password===undefined){
+      const key=lstatSync(join(dir,t.id+'.key'));
+      if(!key.isFile() || !key.size || (process.platform!=='win32' && (key.mode & 0o077)))throw Error();
+    }
     const hosts=lstatSync(join(dir,'known_hosts'));
-    if (!key.isFile() || !hosts.isFile() || !key.size || !hosts.size ||
-        (process.platform!=='win32' && (key.mode & 0o077))) throw Error();
+    if(!hosts.isFile() || !hosts.size) throw Error();
   } catch { throw Object.assign(Error('SSH configuration unavailable'),{code:'SSH_CONFIG'}); }
   const win=process.platform==='win32';
   const bin=win ? join(process.env.SystemRoot,'System32','OpenSSH','ssh.exe') : '/usr/bin/ssh';
   const env=win ? {ProgramData:process.env.ProgramData,SystemRoot:process.env.SystemRoot,USERPROFILE:process.env.USERPROFILE} :
     {PATH:'/usr/bin:/bin',LC_ALL:'C'};
-  const {stdout}=await exec(bin,args,{timeout,killSignal:'SIGKILL',maxBuffer:16384,env,windowsHide:true});
+  const {stdout}=await withAuth(t,env,auth=>exec(bin,args,{timeout,killSignal:'SIGKILL',maxBuffer:16384,env:auth,windowsHide:true}));
   if (Object.hasOwn(t.ssh.probes||{},action)) {
     const output=stdout.replace(/[^\x20-\x7e\n\t]/g,'').trim();
     return {output:output.slice(0,4096),truncated:output.length>4096,issues:[]};

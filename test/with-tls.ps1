@@ -3,7 +3,15 @@ param([switch]$WithSsh)
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('gateway-test-' + [guid]::NewGuid().ToString('N'))
 [void][System.IO.Directory]::CreateDirectory($dir)
+$oldTestSsh = $env:HAIG_TEST_SSH
+$oldPath = $env:PATH
 try {
+  if ($WithSsh -and $IsWindows) {
+    if (!$env:HAIG_TEST_SSH) {
+      $env:HAIG_TEST_SSH = Join-Path (Split-Path (Split-Path (Get-Command git).Path)) 'usr/bin/ssh.exe'
+    }
+    $env:PATH = $oldPath + ';' + (Split-Path $env:HAIG_TEST_SSH)
+  }
   foreach ($name in 'server','client','stranger') {
     $rsa = [System.Security.Cryptography.RSA]::Create(2048)
     $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
@@ -30,6 +38,8 @@ try {
   node --test @suites
   if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
 } finally {
+  $env:PATH = $oldPath
+  $env:HAIG_TEST_SSH = $oldTestSsh
   Remove-Item Env:HA_GATEWAY_TEST_DIR -ErrorAction SilentlyContinue
   foreach ($name in 'server','client','stranger') {
     foreach ($suffix in '.crt','-ca.crt','.key') {

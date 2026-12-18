@@ -15,7 +15,7 @@ p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-he
 .ok{color:#77e1c4}.warning,.busy{color:#ffd27a}.error,.denied{color:#ff9999}
 #queue small{overflow-wrap:anywhere} .preview{background:#0b141a;padding:12px;border-radius:8px;tab-size:4} #refresh{font-size:13px;padding:5px 10px;margin-left:10px}
 </style>
-<main><header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><rect x="14" y="3" width="12" height="10" rx="3"/><path d="M20 13v7H8v6m12-6h12v6"/><rect x="2" y="26" width="12" height="10" rx="3"/><rect x="26" y="26" width="12" height="10" rx="3"/></svg><h1>HA AI Gateway</h1><small>Доступ настраивается в интеграции HA</small></header>
+<main><header><svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect width="128" height="128" rx="30" fill="#102936"/><path d="M24 59L64 24L104 59M32 54V95H47M96 54V95H81" stroke="#62E6CC" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="47" cy="95" r="8" fill="#62E6CC"/><circle cx="81" cy="95" r="8" fill="#62E6CC"/><path d="M64 44Q68 62 84 65Q68 68 64 86Q60 68 44 65Q60 62 64 44" fill="#FAFFFF"/></svg><h1>HA AI Gateway</h1><small>0.9.0 · Устройства и права</small></header>
 <section><h2>Заявки <button id="refresh">Обновить</button></h2><div id="queue" aria-live="polite"></div></section>
 <!-- DEVICES -->
 <section id="fallback" hidden><h2>Узлы</h2><div id="targets">Подключение…</div></section>
@@ -24,20 +24,27 @@ p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-he
 const labels={https:'HTTPS',pilot:'Отчёт пилота',disk:'Диск',memory:'Память',uptime:'Время работы',failed:'Сбои служб',cpu:'Нагрузка CPU',inodes:'Иноды',service:'Статус службы'};
 const errors={SSH_FORMAT:'Ответ не соответствует формату проверки',SSH_HOST_KEY:'Ключ SSH узла не совпадает или неизвестен',SSH_AUTH:'Не удалось подтвердить доступ по SSH',SSH_CONNECT:'Не удалось подключиться по SSH',SSH_DNS:'Не удалось найти адрес узла',SSH_TIMEOUT:'Истекло время ожидания SSH',SSH_BINARY_MISSING:'Клиент SSH не найден',SSH_REMOTE:'Удалённая команда завершилась с ошибкой',SSH_ERROR:'Ошибка SSH',SSH_OUTPUT_LIMIT:'Превышен лимит вывода SSH',SSH_CONFIG:'Ошибка настройки SSH',SERVICE_INACTIVE:'Служба не активна',FAILED_UNITS:'Есть сбойные службы',DISK_LOW:'Мало свободного места на диске',INODES_LOW:'Мало свободных инодов',MEMORY_LOW:'Мало свободной памяти'};
 labels.state='Состояние HA';
+labels.session_login='Проверка SSH-сеанса';
+errors.SESSION_DENIED='Сеанс завершён или заменён. Обновите список устройств.';
+errors.REVOKED='Сеанс SSH закрыт во время проверки.';
+errors.SSH_WRONG_USER='Сервер подтвердил другой SSH-логин.';
 errors.HA_ENTITY_UNAVAILABLE='Проверьте ID объекта и права в HA';
 function explain(code){return Object.prototype.hasOwnProperty.call(errors,code)?errors[code]+' ('+code+')':String(code)}
 const states={ok:'Выполнено',warning:'Требует внимания',busy:'Узел занят',denied:'Запрещено',error:'Ошибка'};
 const targets=document.querySelector('#targets'), log=document.querySelector('#log');
 function make(parent,tag,value,cls=''){const el=document.createElement(tag);el.className=cls;el.textContent=value;parent.append(el);return el}
-async function check(id,op,button){
+async function check(id,op,button,access){
   button.disabled=true;
   log.querySelector(':scope > small')?.remove();
   const box=document.createElement('article');log.prepend(box);
   while(log.children.length>15)log.lastElementChild.remove();
-  make(box,'strong',id+' · '+labels[op]);
+  make(box,'strong',id+' · '+(labels[op]||op));
+  if(access)make(box,'small','Сеанс SSH · '+access.ssh_user);
   const badge=make(box,'span','Проверка…');
   try{
-    const r=await (await fetch('./v1/check/'+id+'/'+op,{method:'POST',headers:{'X-Gateway-Request':'1'}})).json();
+    const headers={'X-Gateway-Request':'1'};
+    if(access)headers['X-Gateway-Session']=access.session;
+    const r=await (await fetch('./v1/check/'+id+'/'+op,{method:'POST',headers})).json();
     if(!r.state)throw Error();
     badge.className=r.state;badge.textContent=states[r.state]||'Неизвестный статус';
     const d=r.data||{};
@@ -48,6 +55,7 @@ async function check(id,op,button){
       if(p)make(box,'small','Поиск адреса '+(p.lookup??'—')+' мс · TCP '+(p.tcp??'—')+' мс · TLS '+(p.tls??'—')+' мс · Ответ '+(p.headers??'—')+' мс');
     }
     if(d.checkedAt)make(box,'p','SSH '+(d.ssh?'✓':'×')+' · Caddy '+d.caddy+' · APT по кэшу '+(d.updatesCached??'—')+' · возраст списка '+(d.aptAgeHours??'—')+' ч');
+    if(d.issues?.includes('SSH_AUTH'))make(box,'p',access?(access.auth==='password'?'Проверьте логин и пароль сеанса.':'Проверьте ключ SSH для '+access.ssh_user+'.'):'Проверьте логин и способ входа для диагностики.','warning');
     if(d.output!==undefined)make(box,'pre',(d.output||'Нет записей')+(d.truncated?'\n… Вывод сокращён':''));
     if(d.issues?.length)make(box,'p',d.issues.map(explain).join(' · '),'warning');
     make(box,'small',[r.at&&new Date(r.at).toLocaleTimeString(),r.ms!=null&&r.ms+' мс',String(r.request||'').slice(0,8)].filter(Boolean).join(' · '));
@@ -64,7 +72,7 @@ fetch('./v1/targets').then(r=>r.json()).then(list=>{
 }).catch(()=>{targets.textContent='Не удалось получить список узлов'});
 const queue=document.querySelector('#queue'), refresh=document.querySelector('#refresh');
 const stages={pending:'Ожидает решения',running:'Выполняется',applied:'Выполнено',failed:'Ошибка',unknown:'Проверьте результат вручную',expired:'Срок истёк',rejected:'Отклонено'};
-const kinds={replace:'Запись файла',rollback:'Откат файла',command:'Команда'};
+const kinds={admin:'Администрирование HA',replace:'Запись файла',rollback:'Откат файла',command:'Команда'};
 async function decide(j,action,row){
   if(action==='approve'&&!confirm('Выполнить «'+kinds[j.kind]+'» на '+j.id+'?\n'+j.detail+'\nЗаявка '+j.request))return;
   row.querySelectorAll('button').forEach(b=>b.disabled=true);
@@ -85,11 +93,14 @@ async function loadQueue(){
       const row=make(queue,'article','');
       make(row,'strong',j.id+' · '+kinds[j.kind]+' · '+j.name);
       make(row,'span',stages[j.state]||j.state,j.state==='applied'?'ok':'warning');
-      make(row,'p',j.detail);
+      if(j.kind!=='admin')make(row,'p',j.detail);
       make(row,'small',(j.source==='mcp'?'MCP':'Клиент')+' · '+(j.mode==='full'?'Без подтверждения':j.state==='pending'?'До '+new Date(j.expires).toLocaleTimeString():'По заявке')+' · '+j.request);
-      if(j.error)make(row,'p',j.error,'error');
+      if(j.error)make(row,'p',({STALE:'Настройки изменились. Создайте новую заявку.',HA_CALL_FAILED:'HA отклонил вызов или инструмент вернул ошибку.',VERIFY_MANUALLY:'Проверьте результат в HA перед повторной попыткой.'})[j.error]||j.error,'error');
       if(j.state==='pending'){
-        if(j.kind!=='command'){
+        if(j.kind==='admin'){
+          make(row,'small','Параметры вызова · проверьте все значения перед подтверждением');
+          make(row,'pre',j.text,'preview').dir='ltr';
+        }else if(j.kind!=='command'){
           for(const [key,title] of [['old','До'],['text','После']]){
             make(row,'small',title+' · '+new TextEncoder().encode(j[key]).length+' байт');
             make(row,'pre',j[key]||'⟨Пустой файл⟩','preview');
