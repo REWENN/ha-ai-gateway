@@ -26,11 +26,17 @@ function makeKeys(root,d){
   const host=d.port===22?d.host:'['+d.host+']:'+d.port;
   save(join(folder,'known_hosts'),host+' '+d.hostKey+'\n');
   if(d.auth==='password')return;
-  for(const name of [d.id,d.id+'.ops']){
-    execFileSync(process.platform==='win32'?'ssh-keygen.exe':'/usr/bin/ssh-keygen',
-      ['-q','-t','ed25519','-N','','-C','haig-'+name,'-f',join(folder,name+'.key')],
-      {windowsHide:true,timeout:6000,stdio:'ignore'});
-  }
+  generateKey(folder,d.id);
+}
+function generateKey(folder,name){
+  execFileSync(process.platform==='win32'?'ssh-keygen.exe':'/usr/bin/ssh-keygen',
+    ['-q','-t','ed25519','-N','','-C','haig-'+name,'-f',join(folder,name+'.key')],
+    {windowsHide:true,timeout:6000,stdio:'ignore'});
+}
+function ensureOpsKey(root,d){
+  const folder=join(root,d.keyId),name=d.id+'.ops';
+  if(!existsSync(join(folder,name+'.key')))generateKey(folder,name);
+  requireValue(existsSync(join(folder,name+'.key.pub')),'SAVE_FAILED');
 }
 function removeKeys(root,d){
   if(!d?.keyId || !/^[0-9a-f-]{36}$/.test(d.keyId) || !validId(d.id))return;
@@ -77,7 +83,7 @@ function toTarget(d,root,owner){
     }else{
       requireValue(!['full','server','client','mcp-client','agent-client'].includes(id),'RESERVED');
     }
-    return {...parsed,...info};
+    return {...parsed,...info,shared:d.shared===true};
   }
   requireValue(mode==='read' && !files.length && !commands.length && actions.length===1 && actions[0]==='https');
   const target=parseConfig({targets:[{id,https:[d.host]}]}).get(id);
@@ -99,6 +105,11 @@ function normalize(input,old){
     if(input[k]!==undefined)d[k]=input[k];
   }
   d.rev=randomUUID();
+  // New devices share one login. Absence of the flag on disk means a pre-0.9 split profile.
+  if(d.type==='ssh'){
+    requireValue(input.shared===undefined || typeof input.shared==='boolean');
+    d.shared=input.shared??(old?old.shared===true:true);
+  }
   if(d.type==='ssh' && d.auth!=='existing'){
     const same=old?.keyId && old.auth===d.auth && ['host','port','hostKey','user'].every(k=>d[k]===old[k]);
     if(old?.auth==='generated' && d.auth==='generated')requireValue(same,'NEW_ID_REQUIRED');
@@ -145,6 +156,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       requireValue(typeof label==='string' && label.trim().length && label.length<=64 && !/[\p{C}]/u.test(label));
       const target={...t,label,actions,changes:allowed,mode,revision:o?.rev??'initial',
         type:t.ssh?'ssh':t.https?'https':'pilot'};
+      if(t.ssh)target.shared=o?.shared===true;
       if(o?.published===false)ids.delete(id);
       else if(o?.published===true && diagnostics(t).length)ids.add(id);
       map.set(id,target);
@@ -182,6 +194,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
       if(d){
         const {secret,keyId,...out}=d;
         if(keyId)for(const [field,suffix] of [['publicKey','.key.pub'],['opsPublicKey','.ops.key.pub']]){
+          if(d.shared && field==='opsPublicKey')continue;
           const file=join(root,keyId,d.id+suffix);
           if(existsSync(file))out[field]=readFileSync(file,'utf8').trim();
         }
@@ -194,9 +207,13 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
     });
     for(const row of rows){
       if(row.type!=='ssh')continue;
-      row.shellKey=shell.publicKey(getSlot(items.get(row.id)));
+      const t=items.get(row.id);
+      row.shared=t.shared;
       row.access=shell.info(row.id);
-      row.shellUser=row.access?.ssh_user??db.shellKeys?.find(k=>k.id===row.id)?.user??row.user;
+      if(!t.shared){
+        row.shellKey=shell.publicKey(getSlot(t));
+        row.shellUser=row.access?.ssh_user??db.shellKeys?.find(k=>k.id===row.id)?.user??row.user;
+      }
     }
     return {rows,home:db.home,rev:db.rev,bridge:bridgeStatus(),history:shell.history};
   }
@@ -208,6 +225,14 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
     const target=items.get(id);
     if(['prepare','unlock','lock'].includes(op)){
       requireValue(target?.ssh && visible.has(id));
+      if(target.shared && op!=='lock'){
+        requireValue(op==='unlock' && input.auth==='shared' && input.confirm===true &&
+          input.user===undefined && input.secret===undefined,'DENIED');
+        shell.open(id,undefined,input.minutes,target.ssh.user,undefined,true);
+        db.rev=randomUUID();
+        return list();
+      }
+      requireValue(input.auth!=='shared','DENIED');
       if(op==='unlock' && input.auth==='password'){
         requireValue(input.confirm===true && validPassword(input.secret),'CREDENTIAL');
         requireValue(typeof input.user==='string');
@@ -252,7 +277,8 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
     }else if(op==='edit' && target && original.has(id)){
       requireValue(Array.isArray(input.actions) && input.actions.every(a=>original.get(id).actions.includes(a)));
       data.overrides=data.overrides.filter(o=>o.id!==id);
-      data.overrides.push({id,label:input.label,mode:input.mode,actions:input.actions,published:input.published===true,
+      requireValue(input.shared===undefined || typeof input.shared==='boolean');
+      data.overrides.push({id,shared:input.shared??target.shared,label:input.label,mode:input.mode,actions:input.actions,published:input.published===true,
         commands:names(input.commands),files:names(input.files),rev:randomUUID()});
     }else{
       requireValue(op==='add'?!items.has(id):op==='edit' && idx!==-1,'DUPLICATE');
@@ -273,6 +299,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({})){
     try{
       if(create)shell.prepare(create);
       if(row?.keyId && row.keyId!==old?.keyId)makeKeys(root,row);
+      if(row?.type==='ssh' && row.auth==='generated' && !row.shared)ensureOpsKey(root,row);
       save(path,JSON.stringify(data));
     }catch{
       if(create)shell.drop(create);

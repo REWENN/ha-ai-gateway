@@ -55,7 +55,7 @@ async function check(id,op,button,access){
       if(p)make(box,'small','Поиск адреса '+(p.lookup??'—')+' мс · TCP '+(p.tcp??'—')+' мс · TLS '+(p.tls??'—')+' мс · Ответ '+(p.headers??'—')+' мс');
     }
     if(d.checkedAt)make(box,'p','SSH '+(d.ssh?'✓':'×')+' · Caddy '+d.caddy+' · APT по кэшу '+(d.updatesCached??'—')+' · возраст списка '+(d.aptAgeHours??'—')+' ч');
-    if(d.issues?.includes('SSH_AUTH'))make(box,'p',access?(access.auth==='password'?'Проверьте логин и пароль сеанса.':'Проверьте ключ сеанса для '+access.ssh_user+'.'):'Проверьте логин и способ входа для диагностики. Эта проверка не использует полный доступ.','warning');
+    if(d.issues?.includes('SSH_AUTH'))make(box,'p',access?(access.auth==='password'?'Проверьте логин и пароль сеанса.':'Проверьте ключ SSH для '+access.ssh_user+'.'):'Проверьте логин и способ входа для диагностики.','warning');
     if(d.output!==undefined)make(box,'pre',(d.output||'Нет записей')+(d.truncated?'\n… Вывод сокращён':''));
     if(d.issues?.length)make(box,'p',d.issues.map(explain).join(' · '),'warning');
     make(box,'small',[r.at&&new Date(r.at).toLocaleTimeString(),r.ms!=null&&r.ms+' мс',String(r.request||'').slice(0,8)].filter(Boolean).join(' · '));

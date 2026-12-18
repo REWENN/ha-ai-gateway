@@ -7,8 +7,9 @@ const validText = s => typeof s==='string' && Buffer.byteLength(s)<=4096 &&
 function failure(status,error){throw Object.assign(Error(error),{status,reason:error});}
 
 export function remote(target,dir,payload) {
-  const cmd=target.password===undefined?'haig-v1':'/usr/local/libexec/ha-ai-gateway-ops --stdio';
-  const args=connectionArgs(target,dir,target.id+'.ops',cmd,false);
+  const forced=!target.shared && target.password===undefined;
+  const cmd=forced?'haig-v1':'/usr/local/libexec/ha-ai-gateway-ops --stdio';
+  const args=connectionArgs(target,dir,forced?target.id+'.ops':target.id,cmd,false);
   return withAuth(target,{PATH:'/usr/bin:/bin',LC_ALL:'C'},env=>new Promise((resolve,reject)=>{
     const child=execFile('/usr/bin/ssh',args,{timeout:20000,killSignal:'SIGKILL',
       env,maxBuffer:65536},(err,out)=>{

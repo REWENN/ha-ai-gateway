@@ -2,7 +2,7 @@ import {pairing} from '../ai_gateway/setup.mjs';
 import {sessions} from '../ai_gateway/session.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,readFileSync,existsSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync,existsSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {Readable} from 'node:stream';
@@ -59,9 +59,71 @@ test('secrets hidden, blocked credential forwarding, bad addresses fail closed',
   for(const field of [{path:'//evil'},{id:'../x'},{port:0},{mode:'full'},{host:'server:123'}])
     assert.throws(()=>save('add',{...d,id:'other',...field}));
 });
+test('new SSH profiles share one key, access still requires explicit approval and a live session',async t=>{
+  const {root,items}=fixture(t);
+  let master=false;
+  const reg=devices(raw,items,root,()=>{},()=>({master}));
+  const save=(op,fields)=>reg.update({...fields,op,rev:reg.list().rev});
+  const ssh={...demo,type:'ssh',user:'observer',auth:'generated',actions:['disk'],port:22,
+    hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'};
+  const row=save('add',ssh).rows.at(-1),id=ssh.id,dir=items.get(id).keyDir;
+  assert.equal(row.shared,true);
+  assert.ok(row.publicKey);
+  assert.equal(row.opsPublicKey,undefined);
+  assert.equal(existsSync(join(dir,'lab.ops.key')),false);
+  assert.equal(reg.shell.info(id),undefined);
+  const fields={id,auth:'shared',minutes:15,confirm:true};
+  assert.throws(()=>save('unlock',fields),/MASTER_OFF/);
+  master=true;
+  assert.throws(()=>save('prepare',{id}));
+  for(const extra of [{user:'root'},{confirm:false},{auth:'key'},{minutes:90},{secret:'other'}])
+    assert.throws(()=>save('unlock',{...fields,...extra}));
+  const a=save('unlock',fields).rows.at(-1).access;
+  assert.equal(a.ssh_user,'observer');
+  assert.equal(a.auth,'key');
+  assert.equal(devices(raw,new Map(),root,()=>{},()=>({master})).shell.info(id),undefined);
+  const split=save('edit',{...ssh,shared:false}).rows.at(-1);
+  assert.equal(split.access,undefined);
+  assert.equal(split.publicKey,row.publicKey);
+  assert.ok(split.opsPublicKey);
+  assert.throws(()=>save('unlock',fields));
+  const other=save('prepare',{id}).rows.at(-1).shellKey;
+  const unified=save('edit',{...ssh,shared:true}).rows.at(-1);
+  assert.equal(unified.shellKey,undefined);
+  assert.equal(unified.opsPublicKey,undefined);
+  assert.equal(save('edit',{...ssh,shared:false}).rows.at(-1).shellKey,other);
+  const dbPath=join(root,'devices.json'),db=JSON.parse(readFileSync(dbPath));
+  delete db.rows[0].shared;
+  writeFileSync(dbPath,JSON.stringify(db));
+  const old=devices(raw,new Map(),root,()=>{},()=>({master}));
+  assert.equal(old.list().rows.at(-1).shared,false);
+  assert.equal(old.list().rows.at(-1).shellKey,other);
+  assert.equal(old.list().rows[0].shared,false);
+});
+test('shared sessions use the exact diagnostic identity for a key or a password',async t=>{
+  const {root,items,reg}=fixture(t),id='server1',target=items.get(id);
+  target.shared=true;
+  target.keyDir=root;
+  const shell=sessions(root,items,reg.visible,()=>({master:true}),()=>{},async(t,key)=>{
+    assert.equal(t,target);
+    assert.equal(key,join(root,id+'.key'));
+    return {state:'ok',exit:0,stdout:t.ssh.user};
+  });
+  for(const secret of [undefined,'only-in-the-device']){
+    target.password=secret;
+    assert.throws(()=>shell.open(id,undefined,15,'maint',undefined,true));
+    shell.open(id,undefined,15,target.ssh.user,undefined,true);
+    const info=shell.info(id);
+    assert.equal(info.auth,secret?'password':'key');
+    assert.equal((await shell.check(id,'session_login',info.session)).state,'ok');
+    assert.doesNotMatch(JSON.stringify([info,shell.history]),/only-in-the-device/);
+    shell.stop(id);
+    await assert.rejects(shell.check(id,'session_login',info.session));
+  }
+});
 test('new keys are independent, pinned, private and removed with device',t=>{
   const {save,items,reg}=fixture(t);
-  const ssh={...demo,type:'ssh',user:'observer',auth:'generated',actions:['disk'],port:2222,
+  const ssh={...demo,shared:false,type:'ssh',user:'observer',auth:'generated',actions:['disk'],port:2222,
     hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'};
   save('add',ssh);
   const row=reg.list().rows.find(r=>r.id===ssh.id);

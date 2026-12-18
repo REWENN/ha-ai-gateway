@@ -76,13 +76,15 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     }
     return s;
   }
-  function open(id,slot,minutes,user=items.get(id)?.ssh?.user,password){
+  function open(id,slot,minutes,user=items.get(id)?.ssh?.user,password,shared=false){
     requireAccess(typeof user==='string' && /^[a-z_][a-z0-9_-]{0,39}$/.test(user));
     const t=items.get(id);
-    requireAccess(t?.ssh && visible.has(id) && !active(id) && (password===undefined?publicKey(slot):!slot && validPassword(password)));
+    requireAccess(t?.ssh && visible.has(id) && !active(id) && shared===(t.shared===true));
+    if(shared)requireAccess(!slot && password===undefined && user===t.ssh.user);
+    else requireAccess(password===undefined?publicKey(slot):!slot && validPassword(password));
     requireAccess(status().master,'MASTER_OFF');
     requireAccess([15,60,0].includes(minutes),'INVALID_DURATION',400);
-    const s={token:randomUUID(),start:now(),user,slot,password,revision:t.revision,controller:new AbortController(),
+    const s={token:randomUUID(),start:now(),user,slot,password,shared,revision:t.revision,controller:new AbortController(),
       until:minutes?now()+minutes*60000:null};
     if(minutes)s.timer=setTimeout(()=>stop(id,'expired'),minutes*60000).unref();
     live.set(id,s);
@@ -90,7 +92,7 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
   }
   function info(id){
     const s=active(id);
-    return s?{session:s.token,ssh_user:s.user,auth:s.slot?'key':'password',expires:s.until?new Date(s.until).toISOString():null}:undefined;
+    return s?{session:s.token,ssh_user:s.user,auth:s.shared?(items.get(id).password===undefined?'key':'password'):(s.slot?'key':'password'),expires:s.until?new Date(s.until).toISOString():null}:undefined;
   }
   // Ingress accepts a fixed check name, never a script from the browser.
   async function check(id,action,token){
@@ -122,8 +124,8 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
       Buffer.byteLength(text)<=4096 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text.replace(/[\n\t]/g,'')),'INVALID',400);
     requireAccess(!busy.has(id),'BUSY',429);
     const request=randomUUID(),base=items.get(id);
-    // A session never inherits the diagnostic password, including when the login matches.
-    const t={...base,password:s.password,ssh:{...base.ssh,user:s.user}};
+    // Separate sessions must never fall back to the diagnostic password or identity.
+    const t=s.shared?base:{...base,password:s.password,ssh:{...base.ssh,user:s.user}};
     const event={id,request,source,command:text,user:t.ssh.user};
     record({...event,state:'started'});
     busy.add(id);
@@ -132,7 +134,8 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
       let result;
       try{
         const timeout=s.until?Math.min(30000,Math.max(1,s.until-now())):30000;
-        result=await run(t,s.slot?path(s.slot):undefined,text,s.controller.signal,timeout);
+        const key=s.shared?join(base.keyDir??'/config',id+'.key'):s.slot?path(s.slot):undefined;
+        result=await run(t,key,text,s.controller.signal,timeout);
       }catch{result={state:'unknown',error:'SSH_ERROR'}}
       if(active(id)!==s)result={state:'unknown',error:'REVOKED'};
       record({...event,state:result.state,exit:result.exit,error:result.error});
