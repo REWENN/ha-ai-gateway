@@ -341,6 +341,59 @@ test('timeout, stale session, target isolation, private durable history and inte
   assert.equal(restored.at(-1).command,'pwd');
   assert.doesNotMatch(JSON.stringify(restored),/private output/);
 });
+test('changing a live deadline preserves command identity and cancels only the replaced timer',async t=>{
+  const {root,items,reg}=fixture(t),id='server1',events=[],calls=[];
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+  let complete;
+  const shell=sessions(root,items,reg.visible,()=>({master:true}),item=>events.push(item),
+    async(target,key,_text,signal,timeout)=>{
+      calls.push({user:target.ssh.user,key,signal,timeout});
+      await new Promise(resolve=>{complete=resolve;signal.addEventListener('abort',resolve,{once:true})});
+      return {state:'ok',exit:0,stdout:'fixture'};
+    });
+  t.after(()=>shell.closeAll());
+  const slot='7'.repeat(36);
+  shell.prepare(slot);
+  shell.open(id,slot,15,'observer');
+  const opened=shell.info(id);
+  const issue=()=>shell.execute({id,kind:'shell',name:opened.session,text:'pwd'});
+  t.mock.timers.tick(15*60000-5);
+  const inFlight=issue();
+  assert.equal(calls[0].timeout,30_000);
+  assert.throws(()=>shell.reschedule(id,opened.session,0,false),/CONFIRM_MANUAL/);
+  assert.deepEqual(shell.info(id),opened);
+  shell.reschedule(id,opened.session,0,true);
+  assert.deepEqual(shell.info(id),{...opened,expires:null});
+  t.mock.timers.tick(5);
+  assert.equal(calls[0].signal.aborted,false);
+  complete();
+  assert.equal((await inFlight).state,'ok');
+
+  shell.reschedule(id,opened.session,15);
+  assert.deepEqual(shell.info(id),{...opened,expires:new Date(Date.now()+15*60000).toISOString()});
+  t.mock.timers.tick(15*60000-1);
+  const revoked=issue();
+  assert.equal(calls[1].signal,calls[0].signal);
+  assert.equal(calls[1].key,calls[0].key);
+  assert.equal(calls[1].user,calls[0].user);
+  t.mock.timers.tick(1);
+  assert.equal((await revoked).error,'REVOKED');
+  assert.equal(shell.info(id),undefined);
+  assert.throws(()=>shell.reschedule(id,opened.session,0,true),/SESSION_ENDED/);
+
+  shell.open(id,slot,15,'observer');
+  const next=shell.info(id);
+  assert.notEqual(next.session,opened.session);
+  assert.throws(()=>shell.reschedule(id,opened.session,0,true),/SESSION_ENDED/);
+  assert.deepEqual(shell.info(id),next);
+  // Expiry is enforced even if its scheduled callback hasn't run yet.
+  t.mock.timers.setTime(Date.parse(next.expires));
+  assert.throws(()=>shell.reschedule(id,next.session,0,true),/SESSION_ENDED/);
+  assert.equal(shell.info(id),undefined);
+  assert.equal(events.filter(x=>x.state==='rescheduled').length,2);
+  assert.doesNotMatch(JSON.stringify(events),new RegExp(opened.session));
+});
+
 test('only authenticated direct MCP reaches the SSH route',async()=>{
   let calls=0;
   const handler=changes(new Map(),owner,null,()=>{},Date.now,[],key,{execute(){calls++;return {state:'ok'}}});

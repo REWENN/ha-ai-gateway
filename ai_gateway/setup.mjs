@@ -55,6 +55,7 @@ export function startManaged(build,root='/data',host=hostname(),options={}){
   function activate(pair){
     const old=active;
     old?.registry.shell.closeAll();
+    old?.registry.sourceDDNS.stop();
     old?.mcp.close();
     old?.mcp.closeAllConnections();
     active=build({targets:[],approver_id:pair.owner},'/config',undefined,join(root,'haig-devices'),pair,allow);

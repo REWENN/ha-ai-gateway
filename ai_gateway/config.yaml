@@ -1,6 +1,6 @@
 name: HA AI Gateway
 slug: ai_gateway
-version: "0.9.0"
+version: "0.10.0"
 description: Проверяйте серверы и устройства из чата через MCP. Подтверждайте изменения в Home Assistant и управляйте SSH-доступом.
 url: https://github.com/REWENN/ha-ai-gateway
 panel_admin: true

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { validActions, runSSH, sshFailure } from './ssh.mjs';
 export { sshArgs } from './ssh.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { request } from 'node:https';
 import { pathToFileURL } from 'node:url';
 
@@ -14,7 +14,7 @@ function check(condition, code = 'INVALID_CONFIG') {
   if (!condition) throw new Error(code);
 }
 export function parseConfig(raw) {
-  check(Array.isArray(raw?.targets) && raw.targets.length <= 32);
+  check(Array.isArray(raw?.targets));
   check(raw.agent_enabled === undefined || typeof raw.agent_enabled === 'boolean');
   check(Object.keys(raw).every(k=>['targets','agent_enabled','approver_id','mcp_targets','mcp_changes'].includes(k)));
   check(raw.approver_id===undefined || (typeof raw.approver_id==='string' && /^[a-f0-9]{32}$/.test(raw.approver_id)));
@@ -52,9 +52,9 @@ export function parseConfig(raw) {
       ids.every(id=>items.has(id) && diagnostics(items.get(id)).length));
   }
   if (raw.mcp_changes !== undefined) {
-    const ids = raw.mcp_changes;
+    const ids = raw.mcp_changes, published = new Set(raw.mcp_targets);
     check(Array.isArray(ids) && new Set(ids).size === ids.length &&
-      ids.every(id=>raw.mcp_targets?.includes(id) && items.get(id)?.changes));
+      ids.every(id=>published.has(id) && items.get(id)?.changes));
   }
   return items;
 }
@@ -64,9 +64,58 @@ export function diagnostics(t) {
   return [...(t.ssh?.actions ?? []), ...(t.https ? ['https'] : [])];
 }
 export function catalog(items) {
-  return Array.from(items.values(), ({id,actions,changes,label,type,mode}) => ({
-    id,actions,...(changes?{changes}:{}),...(label?{label,type,mode}:{})
+  return Array.from(items.values(), ({id,actions,changes,label,type,mode,group}) => ({
+    id,actions,...(group?{group}:{}),...(changes?{changes}:{}),...(label?{label,type,mode}:{})
   }));
+}
+const CATALOG_FILTERS=['name','type','room','id'];
+export const CATALOG_PAGE_MAX=20;
+const catalogType=t=>t.type??(t.ssh?'ssh':t.https?'https':t.pilot?'pilot':'other');
+export function catalogPage(items,params,revision=''){
+  const validId=/^[a-z][a-z0-9_-]{0,39}$/;
+  const fields=[...CATALOG_FILTERS,'cursor','limit'];
+  if([...params.keys()].some(k=>!fields.includes(k)||params.getAll(k).length!==1))throw Error('INVALID_CATALOG_FILTER');
+  const limit=params.has('limit')?Number(params.get('limit')):10;
+  if((params.has('limit')&&!/^\d{1,2}$/.test(params.get('limit')))||!Number.isInteger(limit)||limit<1||limit>CATALOG_PAGE_MAX)
+    throw Error('INVALID_CATALOG_FILTER');
+  const normalize=x=>x.normalize('NFKC').toLowerCase().trim();
+  const filters=Object.fromEntries(CATALOG_FILTERS.map(k=>{
+    const v=params.get(k)??'';
+    if(params.has(k)&&(!v.trim()||v.length>100||/[\p{Cc}\p{Cf}\p{Cs}]/u.test(v)||k==='id'&&!validId.test(v)))
+      throw Error('INVALID_CATALOG_FILTER');
+    return [k,normalize(v)];
+  }));
+  const signature=createHash('sha256').update(JSON.stringify([revision,filters])).digest('hex').slice(0,20);
+  let after='';
+  if(params.has('cursor')){
+    const match=/^([a-f0-9]{20})\.([a-z][a-z0-9_-]{0,39})$/.exec(params.get('cursor'));
+    if(!match||match[1]!==signature)throw Error('INVALID_CATALOG_CURSOR');
+    after=match[2];
+  }
+  const suitable=t=>{
+    const part=(x,q)=>typeof x==='string'&&normalize(x).includes(q);
+    const kind=catalogType(t);
+    // The verified original name is a search alias, not a catalog response field.
+    return (!filters.id||t.id===filters.id)&&(!filters.type||kind===filters.type)&&
+      (!filters.name||[t.label,t.id,t.group_label,t.entity_label,t.entity_original_name].some(x=>part(x,filters.name)))&&
+      (!filters.room||part(t.room,filters.room));
+  };
+  const page=[];
+  for(const id of [...items.keys()].sort()){
+    if(id<=after)continue;
+    const t=items.get(id);
+    if(!suitable(t))continue;
+    page.push(t);
+    if(page.length>limit)break;
+  }
+  const more=page.length>limit;
+  if(more)page.pop();
+  return {protocol:1,targets:catalog(new Map(page.map(t=>[t.id,t]))).map((row,i)=>{
+    const t=page[i];
+    return {...row,label:row.label??row.id,type:catalogType(t),
+      ...(typeof t.room==='string'&&t.room.length<=100?{room:t.room}:{}),
+      ...(typeof t.entity_label==='string'&&t.entity_label.length<=100?{entity_label:t.entity_label}:{})};
+  }),next_cursor:more?signature+'.'+page.at(-1).id:null};
 }
 export function analyzePilot(data, now = Date.now()) {
   const age = now - Date.parse(data?.checked_utc);
@@ -172,7 +221,7 @@ export function gateway(items, audit, perform = run) {
         const code = t.ssh && action!=='https' && action!=='pilot' ? sshFailure(e)
           : ['STALE_REPORT','PILOT_UNAVAILABLE','INVALID_REPORT'].includes(e.message)
           ? e.message : e.name === 'TimeoutError' ? 'TIMEOUT' : action === 'pilot' ? 'PILOT_ERROR' : 'HTTPS_ERROR';
-        data = {issues:[code]};
+        data = {issues:[code],...(e.code==='SSH_APPLICATION'?{exit:e.exit,output:e.output,truncated:e.truncated}:{})};
       } finally { running.delete(id); }
     }
     log.ms = Date.now()-started;

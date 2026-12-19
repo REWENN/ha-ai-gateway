@@ -1,11 +1,12 @@
 """Offline authorization tests. Run with probatio 0.13.0 and Python 3.12+."""
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, SimpleNamespace as NS
 import importlib.util
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import probatio
 
@@ -192,6 +193,46 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await gw._entity_action(self.hass, self.entry, job))["ok"])
         self.assertEqual(self.calls, [("switch", "turn_on", {"entity_id": "switch.lab"}, "alice")])
 
+    async def test_grouped_entity_rechecks_ha_user_global_switch_and_registry(self):
+        dev, key = "a" * 32, "b" * 32
+        row = NS(entity_id="light.desk", id=key, device_id=dev, disabled_by=None)
+        entity_spec = importlib.util.spec_from_file_location("registry_action_fixture", path.with_name("ha_device.py"))
+        worker = importlib.util.module_from_spec(entity_spec)
+        entity_spec.loader.exec_module(worker)
+        self.enterContext(patch.dict(sys.modules, {
+            "homeassistant.core": NS(Context=NS), "gateway_test.ha_device": worker,
+            "homeassistant.helpers": NS(
+                device_registry=NS(async_get=lambda _: NS(async_get=lambda d: NS(disabled_by=None) if d == dev else None)),
+                entity_registry=NS(async_get=lambda _: NS(async_get=lambda e: row if e == row.entity_id else None))),
+        }))
+        self.hass.states = NS(get=lambda _: NS(state="on", attributes={}))
+        self.user.id = "alice"
+        self.user.permissions = NS(check_entity=lambda entity, key: True)
+
+        async def service(domain, action, data, **kwargs):
+            self.calls.append((domain, action, data, kwargs["context"].user_id))
+
+        self.hass.services = NS(async_call=service)
+        job = dict(action="turn_on", entity=row.entity_id, key=key, device=dev, direct=True, mode="full")
+
+        async def ok(**changes):
+            return (await gw._entity_action(self.hass, self.entry, {**job, **changes}))["ok"]
+
+        self.assertFalse(await ok())  # global access disabled
+        self.assertTrue(await ok(action="state", direct=False, mode="read"))
+        self.entry.options["full_access"] = True
+        self.user.is_admin = False
+        self.assertFalse(await ok())
+        self.user.is_admin = True
+        self.assertTrue(await ok())
+        row.id = "c" * 32
+        self.assertFalse(await ok(direct=False, mode="approval"))
+        self.assertFalse(await ok(action="state", direct=False, mode="read"))
+        row.id = key
+        self.user.permissions.check_entity = lambda _, p: p == "read"
+        self.assertFalse(await ok())
+        self.assertEqual(self.calls, [("light", "turn_on", {"entity_id": row.entity_id}, "alice")])
+
     async def test_no_direct_execution_by_default(self):
         tool = gw.ExecuteTool(None, self.entry, "key")
         args = NS(tool_args={"target": "lab", "kind": "command", "name": "backup"})
@@ -218,6 +259,86 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
         for extra in ({"text": ""}, {"name": "backup"}, {"text": "ы" * 3000}, {"host": "other"}):
             with self.assertRaises(ValueError):
                 tool.request({**args, **extra})
+
+
+class ProtocolWorkerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_old_addon_keeps_legacy_entities_but_never_runs_unnegotiated_group(self):
+        manual = {"token": "legacy", "entity": "sensor.room", "action": "state"}
+        staged = {"token": "group-unsupported", "entity": "switch.desk", "device": "id", "key": "id",
+                  "action": "turn_on"}
+        negotiated = {**staged, "token": "group-negotiated", "_protocol": gw._BRIDGE_PROTOCOL}
+        invalid = {**staged, "token": "group-invalid", "_protocol": {**gw._BRIDGE_PROTOCOL, "major": 99}}
+        idle = {"_protocol": gw._BRIDGE_PROTOCOL}
+        responses = iter([manual, staged, negotiated, invalid, idle])
+        posts = []
+
+        def post(url, **kwargs):
+            posts.append((url, kwargs["json"]))
+            job = next(responses, None)
+            if job is None:
+                raise asyncio.CancelledError
+            response = AsyncMock()
+            response.__aenter__.return_value = NS(raise_for_status=lambda: None,
+                                                  json=AsyncMock(return_value=dict(job)))
+            return response
+
+        action = AsyncMock(return_value={"ok": True, "state": "off"})
+        with patch.object(gw, "async_get_clientsession", return_value=NS(post=post)), \
+                patch.object(gw.aiohttp, "ClientTimeout", create=True, new=lambda **kwargs: kwargs), \
+                patch.object(gw, "_entity_action", action), self.assertLogs(gw.__name__, level="WARNING") as logs:
+            with self.assertRaises(asyncio.CancelledError):
+                await gw._worker(NS(), NS(options={}, data={}), None, "test-fixture", None)
+        self.assertEqual(len(logs.output), 2)
+        self.assertEqual([call.args[-1]["token"] for call in action.await_args_list],
+                         ["legacy", "group-negotiated"])
+        self.assertTrue(all(url.endswith("/v1/bridge") for url, _ in posts))
+        self.assertTrue(all(body["protocol"] == gw._BRIDGE_PROTOCOL for _, body in posts))
+        self.assertEqual([body["result"] for _, body in posts],
+                         [None, {"ok": True, "state": "off", "token": "legacy"},
+                          {"ok": False, "token": "group-unsupported"},
+                          {"ok": True, "state": "off", "token": "group-negotiated"},
+                          {"ok": False, "token": "group-invalid"}, None])
+
+    def test_protocol_rejects_malformed_capabilities(self):
+        self.assertTrue(gw._supports_groups(gw._BRIDGE_PROTOCOL))
+        for proto in (None, {}, {"major": True}, {**gw._BRIDGE_PROTOCOL, "major": True},
+                      {**gw._BRIDGE_PROTOCOL, "version": "bad"}, {**gw._BRIDGE_PROTOCOL, "features": ["future"]},
+                      {**gw._BRIDGE_PROTOCOL, "features": [gw._GROUP_FEATURE, None]}):
+            self.assertFalse(gw._supports_groups(proto))
+
+
+class CatalogProtocolTest(unittest.IsolatedAsyncioTestCase):
+    setUp = AccessTest.setUp
+    async def test_paged_catalog_preserves_capabilities_and_reports_old_addon(self):
+        tool = gw.GatewayTool(None, self.entry, "test-fixture")
+        cursor = "a" * 20 + ".lab"
+        body = {"protocol": 1, "targets": [
+            {"id": "lab", "mode": "shell", "session": "local-session", "base_mode": "direct"},
+        ], "next_cursor": cursor}
+        args = NS(tool_args={"name": "Кухня", "limit": 1, "cursor": cursor})
+        response = AsyncMock()
+        status = 200
+        response.__aenter__.side_effect = lambda: NS(status=status, content_length=245, json=AsyncMock(return_value=body))
+        request = AsyncMock()
+        def send(*a, **k):
+            request(*a, **k).close()
+            return response
+        with patch.object(gw, "async_get_clientsession", return_value=NS(request=send)):
+            result = await tool.async_call(self.hass, args, self.ctx)
+            self.assertEqual(result.data["next_cursor"], cursor)
+            self.assertFalse(result.data["targets"][0]["shell"])
+            self.assertNotIn("session", result.data["targets"][0])
+            self.assertIn("/catalog?name=%D0%9A",request.call_args.args[1])
+            status = 404
+            result = await tool.async_call(self.hass, args, self.ctx)
+            self.assertEqual(result.data["error"], "catalog_upgrade_required")
+            status = 200
+            body["protocol"] = 2
+            result = await tool.async_call(self.hass, args, self.ctx)
+            self.assertEqual(result.data["error"], "catalog_upgrade_required")
+        for bad in ({"limit": 21}, {"limit": True}, {"name": ""}, {"whatever": "x"}):
+            with self.assertRaises(ValueError):
+                tool.request(bad)
 
 
 if __name__ == "__main__":
