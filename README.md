@@ -1,97 +1,97 @@
 <img src="ai_gateway/logo.png" width="320" alt="HA AI Gateway">
 
-# HA AI Gateway для Home Assistant
+# HA AI Gateway for Home Assistant
 
-Попросите ассистента в чате проверить свободное место на NAS, узнать температуру дома или выяснить, работает ли веб-сервер. Если понадобится изменение, ассистент предложит действие, а вы увидите его параметры и примете решение в Home Assistant.
+Ask your assistant how much disk space is left on your NAS, what the temperature is at home, or whether your web server is responding. If a change is needed, the assistant can propose it. You can review the parameters and decide whether to approve it in Home Assistant.
 
-Шлюз создавался для работы с домашней инфраструктурой из одного чата. Шлюз хранит реквизиты подключения локально. Клиенту MCP не требуется передавать ключи и пароли. Ассистент видит каталог доступных устройств и вызывает инструменты через [штатный MCP Home Assistant](https://www.home-assistant.io/integrations/mcp_server/). Результаты отправляются в ваш MCP-клиент. Для этой схемы не требуется Desktop Commander.
+We built HA AI Gateway to manage home infrastructure from a single conversation. The gateway stores connection credentials locally. Your MCP client does not need your SSH keys or device passwords. The assistant can discover available devices and invoke tools through [Home Assistant's native MCP server](https://www.home-assistant.io/integrations/mcp_server/). Results return to your MCP client. Desktop Commander is optional.
 
-**Ветка 0.10.0** · [Последний релиз](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Что изменилось](ai_gateway/CHANGELOG.md)
+**Version 0.10.0** · [Latest release](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Changelog](ai_gateway/CHANGELOG.md)
 
-## Установка без ZIP
+## Install without a ZIP file
 
-Нужны Home Assistant OS (amd64 или aarch64), Core 2026.12 или новее и доступ администратора. Установите две части одной версии.
+You need Home Assistant OS on amd64 or aarch64, Home Assistant Core 2026.12 or later, and administrator access. Install matching versions of both components.
 
-1. **Интеграция** добавляет инструменты MCP. [Откройте её в Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=REWENN&repository=ha-ai-gateway&category=integration) или [в HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=REWENN&repository=ha-ai-gateway&category=integration), установите и перезапустите Home Assistant.
-2. **Приложение** выполняет проверки и показывает заявки. [Добавьте репозиторий в магазин HA](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FREWENN%2Fha-ai-gateway), найдите **HA AI Gateway**, установите, запустите и откройте веб-интерфейс.
-3. **Свяжите их**. Скопируйте одноразовый код в приложении и [откройте настройку интеграции](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_ai_gateway). Вставьте код в течение пяти минут и выберите пользователя MCP.
-4. **Проверьте связь**. В панели добавьте объект HA, например датчик температуры. Оставьте «Только чтение». В основном URL MCP выберите набор **HA AI Gateway**, затем подключите клиент под тем же пользователем.
+1. **Install the integration.** It adds the MCP tools. Open [Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=REWENN&repository=ha-ai-gateway&category=integration) or [HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=REWENN&repository=ha-ai-gateway&category=integration), install the integration and restart Home Assistant.
+2. **Install the app.** It runs checks and displays approval requests. [Add the repository to the Home Assistant app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FREWENN%2Fha-ai-gateway), find **HA AI Gateway**, install it, start it and open its web interface.
+3. **Pair the components.** Copy the one-time code from the app and [open the integration setup](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_ai_gateway). Enter the code within five minutes and select the MCP user.
+4. **Verify the connection.** Add a Home Assistant entity such as a temperature sensor in the dashboard. Keep it in read-only mode. Select the **HA AI Gateway** tool set for the main MCP URL and connect your client with the same user account.
 
-[Пошаговое руководство и установка по ссылке](INSTALL.md) · [Права и подключение устройств](DEVICES.md) · [Подключение чата](MCP.md)
+[Step-by-step installation](INSTALL.md) · [Device setup and permissions](DEVICES.md) · [Connect a chat client](MCP.md)
 
-[DDNS исходящего адреса HA для SSH](remote/SOURCE_DDNS.md). Если домашний IP сменился, шлюз может подтвердить новый адрес у VPS. Мастер в карточке проведёт по шагам и проверит связь без изменений. Сетевой экран и резервный вход не меняются. При несовпадении возможностей аддона и интеграции панель показывает, какую часть нужно обновить.
+[Dynamic DNS for the Home Assistant outbound SSH address](remote/SOURCE_DDNS.md) helps the gateway confirm a new home IP address with your VPS. The wizard in the device card guides you through the process and tests connectivity without making changes. It leaves the firewall and fallback access intact. If the app and integration support different features, the dashboard shows which component needs an update.
 
-## Что можно поручить ассистенту
+## What you can ask your assistant
 
-| Задача | Как это работает |
-|---|---|
-| «Проверь диск и память на NAS» | Linux и NAS по SSH. Доступны также загрузка CPU, время работы, службы systemd, ошибки и свободные inode. Вход по ключу или логину и паролю. |
-| «Когда истекает сертификат сайта?» | Шлюз проверяет HTTPS, срок сертификата и время ответа. Для проверки API можно задать путь, Basic или Bearer. |
-| «Узнай температуру и предложи включить вентилятор» | Добавьте датчик и вентилятор. Для вентилятора выберите разрешённые действия и режим с подтверждением. |
-| «Подготовь изменение автоматизации» | В карточке Home Assistant включите заявки на администрирование. Доступные операции зависят от штатных инструментов HA. Перед решением в панели видны название и параметры вызова. |
-| «Обнови тестовый файл» | На сервере установите [обработчик](ai_gateway/DOCS.md) и разрешите конкретные файлы или команды. В заявке можно сверить старый и новый текст. |
+| Request | How it works |
+| --- | --- |
+| “Check disk space and memory on my NAS.” | Connect to a Linux server or NAS over SSH using a key or password. You can also check CPU load, uptime, systemd services, errors and free inodes. |
+| “When does the website certificate expire?” | Check HTTPS connectivity, certificate expiry and response time. For API checks you can configure a path and Basic or Bearer authentication. |
+| “Read the temperature and suggest turning on the fan.” | Add the sensor and the fan. Choose the permitted fan actions and require approval. |
+| “Prepare a change to an automation.” | Enable administrative requests on the Home Assistant card. Available operations depend on the native HA tools. The dashboard shows the proposed tool call and parameters before you decide. |
+| “Update a test file.” | Install the [remote handler](ai_gateway/DOCS.md) on your server and allow specific files or commands. Review the old and proposed text in the request. |
 
-Начните с запроса «Покажи устройства HA AI Gateway и доступные проверки. Ничего не меняй». Затем назовите устройство и нужную проверку.
+Start with “Show my HA AI Gateway devices and available checks. Do not change anything.” Then name the device and the check you want to run.
 
-## Кто принимает решения
+## Who approves changes?
 
-По умолчанию доступно чтение. В режиме **С подтверждением в HA** владелец видит заявку в приложении и может одобрить один вызов или отклонить его. Через 10 минут заявка истекает. В режиме **Без подтверждения** шлюз выполняет разрешённые операции сразу, если включён общий переключатель полного доступа.
+Read-only access is the default. In **Require approval in HA** mode, the owner can approve a single call or reject it in the app. Requests expire after ten minutes. In **Without confirmation** mode, permitted operations run immediately when the global full-access switch is on.
 
-**Новый сервер подключается один раз.** Укажите логин и выберите ключ или пароль. По умолчанию проверки, именованные операции и полный сеанс используют одну учётную запись. Права на сервере определяет этот логин, доступные через MCP действия ограничивает шлюз. Для отдельного логина обслуживания откройте **Настроить → Расширенные настройки SSH → Раздельные учётные записи**. У существующих серверов после обновления останется раздельный вход.
+**Set up each new server once.** Enter the username and select a key or password. Checks, named operations and full sessions share one account by default. The server account determines operating system privileges. The gateway limits which actions are available through MCP. For a separate maintenance login, open **Configure → Advanced SSH settings → Separate accounts**. Existing servers retain their separate login settings after an upgrade.
 
-**Полный доступ · SSH** открывает произвольные команды с правами выбранного логина на 15 минут, час или до ручного отключения. Флажки проверок его не ограничивают. Администрирование всего HA настраивается отдельно и может затронуть объекты за пределами карточек. Не передавайте пароли в чат или текст команд.
+**Full access · SSH** permits arbitrary commands with the selected account's privileges for 15 minutes, one hour, or until manually disabled. Check-specific permissions do not limit this mode. Home Assistant administration is configured separately and may affect entities outside your device cards. Keep passwords out of chat messages and command text.
 
-## Какие модели и клиенты подходят
+## Supported clients and models
 
-**Ключ OpenAI для шлюза не нужен.** Вы выбираете модель в своём приложении. Приложение должно подключаться к MCP-серверу HA, а модель должна уметь вызывать инструменты. Шлюз сам не запускает модели и не отправляет запросы в API провайдеров.
+**The gateway does not require an OpenAI API key.** Select a model in your preferred client. The client must be able to connect to Home Assistant's MCP server, and the model must support tool calls. The gateway does not run models or send requests to model providers.
 
-| Где работает ассистент | Что проверено |
-|---|---|
-| ChatGPT / Dot | В предыдущих версиях шлюза проверили чтение датчика, диагностику по SSH, заявку с подтверждением и команду на тестовом SSH-сервере. |
-| [Claude и Claude Code](https://www.home-assistant.io/integrations/mcp_server/#example-claude) | Home Assistant описывает подключение обоих клиентов к MCP. С этим шлюзом ещё не проверяли. |
-| [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | Поддерживает удалённые MCP-серверы по HTTP. Подключение к шлюзу ещё не проверяли. |
-| Локальная модель через [Open WebUI](https://docs.openwebui.com/features/tools/mcp/) | Клиент поддерживает MCP. Нужна модель с вызовом инструментов. Конкретные модели со шлюзом ещё не проверяли. |
+| Client | Verification status |
+| --- | --- |
+| ChatGPT / Dot | Earlier versions of the gateway were tested with a sensor read, SSH diagnostics, an approval request and a command on a test SSH server. |
+| [Claude and Claude Code](https://www.home-assistant.io/integrations/mcp_server/#example-claude) | Home Assistant documents how to connect both clients to MCP. Neither has been tested with this gateway yet. |
+| [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | Supports remote MCP servers over HTTP. Not yet tested with this gateway. |
+| Local models through [Open WebUI](https://docs.openwebui.com/features/tools/mcp/) | The client supports MCP and requires a model with tool calling. Individual models have not been tested with this gateway. |
 
-**Права общие для всех клиентов привязанного пользователя HA.** Если открыть полный SSH-доступ, им сможет воспользоваться каждый из этих клиентов. Выбирайте доверенные приложения и начинайте с чтения.
+**All clients connected as the same Home Assistant user share that user's permissions.** If you grant full SSH access, every one of those clients can use it. Choose trusted clients and start in read-only mode.
 
-[Как подключить другой клиент и проверить доступ](MCP.md#проверка-клиента)
+[Connect another client and verify access](MCP.md#проверка-клиента)
 
-## Состав проекта
+## Project layout
 
-- `ai_gateway/gateway.mjs` — автономная диагностика и адаптеры HTTPS, SSH и существующего пилота.
-- `ai_gateway/server.mjs` — панель Home Assistant Ingress и отдельный сервер для агента. Последний по умолчанию выключен.
-- `ai_gateway/client.mjs` — клиент для контейнера с Node.js 24, например с Desktop Commander.
-- `custom_components/ha_ai_gateway` — интеграция HA Core с переключателем доступа и каналом mTLS.
-- `ai_gateway/DOCS.md` — установка, параметры, ограничения и отключение.
-- `test/` — проверки без доступа к рабочим серверам. Приватных ключей и реальных адресов владельца в проекте нет.
+- `ai_gateway/gateway.mjs` provides standalone diagnostics and adapters for HTTPS, SSH and the existing pilot.
+- `ai_gateway/server.mjs` serves the Home Assistant Ingress dashboard and a separate agent server. The agent server is disabled by default.
+- `ai_gateway/client.mjs` is a client for a Node.js 24 container, including environments with Desktop Commander.
+- `custom_components/ha_ai_gateway` contains the HA Core integration, access switch and mutual TLS channel.
+- `ai_gateway/DOCS.md` covers installation, settings, limitations and shutdown.
+- `test/` contains tests that run without access to production servers. The project contains no private keys or real addresses belonging to the owner.
 
-## Первый запуск без Home Assistant
+## Try the CLI without Home Assistant
 
-Из корня проекта в среде Node.js 24 без внешних npm-зависимостей можно вывести каталог. Вторая команда делает один HTTPS HEAD на example.org.
+Run these commands from the project root with Node.js 24. No external npm dependencies are required. The first command lists targets. The second sends a single HTTPS HEAD request to example.org.
 
 ```sh
 node ai_gateway/gateway.mjs targets.example.json
 node ai_gateway/gateway.mjs targets.example.json website https
 ```
 
-Аргументы CLI после файла конфигурации — идентификатор узла и одна операция из каталога. Коды завершения локального CLI: 0 — успех, 1 — предупреждение, 2 — ошибка, 3 — отказ, 4 — узел занят. Для SSH требуется OpenSSH и подготовленный каталог /config. Файл примера содержит вымышленный SSH-сервер.
+After the configuration file, pass a target ID and one operation from the catalog. Local CLI exit codes are 0 for success, 1 for a warning, 2 for an error, 3 for denied access and 4 for a busy target. SSH requires OpenSSH and a prepared `/config` directory. The example configuration uses a fictional SSH server.
 
-## Тесты
+## Tests
 
-Для сквозной проверки сопряжения выполните `python -B test/pair_test.py` с установленными cryptography и Node.js 24. Тест использует одноразовые сертификаты и соединения через loopback.
+For an end-to-end pairing test, install Python's `cryptography` package and Node.js 24, then run `python -B test/pair_test.py`. The test uses temporary certificates and loopback connections.
 
 ```sh
 node --test test/*.test.mjs
 ```
 
-Реестр устройств и неизменяемые привязки проверяет `python -B test/ha_device_test.py`. Для сквозного теста формы установите Playwright в среде разработки (`npm install --no-save playwright`, затем `npx playwright install chromium`) и запустите `node --test test/device-picker.ui.mjs`. Тест открывает настоящий интерфейс Ingress на loopback с тестовым реестром, без обращения к установленному HA.
+Run `python -B test/ha_device_test.py` to check the device registry and immutable bindings. For an end-to-end form test, install Playwright in your development environment with `npm install --no-save playwright` and `npx playwright install chromium`. Run `node --test test/device-picker.ui.mjs`. It opens the real Ingress interface on loopback with a test registry and does not contact your installed Home Assistant instance.
 
-Для автономной проверки разграничения прав установите `probatio==0.13.0` в отдельную среду Python 3.12+ и выполните `python -B test/access_test.py`. Тесты используют имитацию API Home Assistant.
+For isolated permission tests, install `probatio==0.13.0` in a separate Python 3.12+ environment and run `python -B test/access_test.py`. These tests simulate the Home Assistant API.
 
-Проверки взаимной аутентификации TLS запускаются отдельно в PowerShell 7.4+ через `./test/with-tls.ps1`. Скрипт создаёт одноразовые сертификаты на время теста, запускает серверы на loopback и удаляет файлы. Системное хранилище доверия не меняется.
+Run the mutual TLS checks separately in PowerShell 7.4+ with `./test/with-tls.ps1`. The script creates temporary certificates, runs servers on loopback and removes the test files afterward. It leaves the system trust store unchanged.
 
-Интеграционный тест SSH запускается командой `node --test test/ssh.integration.mjs` при доступном пакете `ssh2@1.17.0`. Пакет нужен только для тестов. Для полной проверки от клиента через mTLS до OpenSSH установите тестовую зависимость командой `npm install --no-save --ignore-scripts ssh2@1.17.0` и запустите `./test/with-tls.ps1 -WithSsh`.
+For SSH integration tests, run `node --test test/ssh.integration.mjs` with `ssh2@1.17.0` available. This dependency is only needed for tests. For an end-to-end check from the client through mutual TLS to OpenSSH, install the test dependency with `npm install --no-save --ignore-scripts ssh2@1.17.0` and run `./test/with-tls.ps1 -WithSsh`.
 
-## Проверки на Linux
+## Linux tests
 
-Для проверки серверной части в одноразовом каталоге используйте `python3 -B test/remote_test.py`. Тесты не требуют доступа к SSH, HA или действующим данным.
+Run `python3 -B test/remote_test.py` in a disposable directory to test the server component. These tests do not require access to SSH, Home Assistant or live data.
