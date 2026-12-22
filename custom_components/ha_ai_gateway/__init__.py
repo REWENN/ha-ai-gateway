@@ -18,6 +18,8 @@ from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv, llm
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from . import management
+
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "ha_ai_gateway"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -255,7 +257,8 @@ class ExecuteTool(RequestTool):
 class HomeTool(GatewayTool):
     name = "ha_ai_gateway__ha_tools"
     description = (
-        "List native HA tools and access mode or supply a tool for its input schema. "
+        "Before opening a browser, discover HA management tools for integrations, Marketplace/HACS, "
+        "apps, files, automations, dashboards and system. Supply tool for its input schema. "
         "Use ha_ai_gateway__ha_call to invoke it."
     )
     parameters = probatio.Schema({probatio.Optional("tool"): str})
@@ -286,11 +289,25 @@ class HomeTool(GatewayTool):
             return llm.ToolResult(data={"error": "full_access_disabled"}, error=True)
         args = tool_input.tool_args
         try:
+            name = args.get("tool")
+            if isinstance(name, str) and name.startswith(management.PREFIX):
+                group = name.removeprefix(management.PREFIX)
+                if group not in management.GROUPS:
+                    return _error("unknown_tool")
+                if not self.invoke:
+                    description, operations = management.GROUPS[group]
+                    return llm.ToolResult(data={"name": name, "mode": policy["mode"],
+                        "description": description, "operations": operations,
+                        "usage": "ha_call arguments_json must include operation plus its fields. ? = optional."})
+                if set(args) != {"tool", "arguments_json"}:
+                    return _error("invalid_arguments")
+                return await self.manage(hass, llm_context, group, json.loads(args["arguments_json"]), policy)
             api = await llm.async_get_api(
                 hass, [llm.LLM_API_ASSIST, llm.LLM_API_HOME_ASSISTANT], llm_context
             )
             if not self.invoke and not args:
-                return llm.ToolResult(data={"mode": policy["mode"], "tools": [t.name for t in api.tools]})
+                return llm.ToolResult(data={"mode": policy["mode"], "tools": [t.name for t in api.tools] +
+                                            [management.PREFIX + name for name in management.GROUPS]})
             tool = next((t for t in api.tools if t.name == args.get("tool")), None)
             if tool is None:
                 raise ValueError
@@ -336,6 +353,73 @@ class HomeCallTool(HomeTool):
     def __init__(self, tls, entry, full_key):
         super().__init__(tls, entry, full_key)
         self.pending = {}
+        self.jobs = {}
+
+    async def manage(self, hass, ctx, group, values, policy):
+        """Direct and approval paths share an exact, validated payload."""
+        try:
+            management.validate(group, values)
+            frozen = json.dumps(values, ensure_ascii=False, allow_nan=False, indent=2)
+            if len(frozen.encode()) > 32768:
+                raise management.Rejected("request_too_large")
+        except management.Rejected as err:
+            return _error(str(err))
+        except (ValueError, TypeError, RecursionError):
+            return _error("invalid_arguments")
+        if policy["mode"] == "approval":
+            return await self.propose(hass, ctx, policy["revision"], management.PREFIX + group, frozen)
+        if not self.full_key or await self.policy(hass, ctx) != policy:
+            return _error("full_access_disabled")
+        return await self.run_managed(hass, ctx, group, json.loads(frozen))
+
+    async def run_managed(self, hass, ctx, group, values):
+        op = values["operation"]
+        if group == "system" and op == "result":
+            task = self.jobs.get(values["task_id"])
+            if task is None:
+                return _error("unknown_task")
+            if not task.done():
+                return llm.ToolResult(data={"state": "running"})
+            if task.cancelled():
+                return _error("outcome_unknown_do_not_retry")
+            return task.result()
+
+        async def run():
+            try:
+                async with asyncio.timeout(120):
+                    data, error = await management.execute(hass, ctx, group, values)
+                encoded = json.dumps(data, allow_nan=False, default=str, ensure_ascii=False)
+                if len(encoded.encode()) > 64000:
+                    return _error("output_too_large_narrow_query_do_not_repeat_writes")
+                return llm.ToolResult(data=json.loads(encoded), error=error)
+            except management.Rejected as err:
+                return _error(str(err))
+            except (FileNotFoundError, NotADirectoryError):
+                return _error("not_found")
+            except SyntaxError as err:
+                return _error(f"invalid_syntax_line_{err.lineno}")
+            except (ValueError, TypeError, KeyError, OSError, HomeAssistantError, probatio.Invalid) as err:
+                _LOGGER.warning("HA management %s.%s failed (%s)", group, op, type(err).__name__)
+                return _error("operation_failed_check_state")
+            except Exception as err:
+                _LOGGER.warning("HA management %s.%s uncertain (%s)", group, op, type(err).__name__)
+                return _error("outcome_unknown_do_not_retry")
+
+        if len(self.jobs) >= 32:
+            return _error("busy")
+        # Long HA operations must not hold the approval worker or bridge heartbeat.
+        task_id = str(uuid4())
+        task = asyncio.create_task(run(), name=f"HA AI Gateway {group}.{op}")
+        self.jobs[task_id] = task
+        loop = asyncio.get_running_loop()
+        task.add_done_callback(lambda _: loop.call_later(600, self.jobs.pop, task_id, None))
+        done, _ = await asyncio.wait({task}, timeout=8)
+        if not done:
+            return llm.ToolResult(data={"state": "running", "task_id": task_id,
+                                        "poll": "ha_ai_gateway__system result", "do_not_retry": True})
+        self.jobs.pop(task_id, None)
+        return task.result()
+
 
     async def propose(self, hass, ctx, revision, name, frozen):
         if len(self.pending) >= 64:
@@ -368,20 +452,28 @@ class HomeCallTool(HomeTool):
         if (revision, name, frozen) != (job.get("revision"), job.get("name"), job.get("arguments_json")):
             return {"ok": False}
         try:
-            api = await llm.async_get_api(hass, [llm.LLM_API_ASSIST, llm.LLM_API_HOME_ASSISTANT], ctx)
-            tool = next((t for t in api.tools if t.name == name), None)
-            if not tool:
-                return {"ok": False}
-            tool.parameters(json.loads(frozen))
+            managed = name.startswith(management.PREFIX)
+            if managed:
+                group = name.removeprefix(management.PREFIX)
+                management.validate(group, json.loads(frozen))
+            else:
+                api = await llm.async_get_api(hass, [llm.LLM_API_ASSIST, llm.LLM_API_HOME_ASSISTANT], ctx)
+                tool = next((t for t in api.tools if t.name == name), None)
+                if not tool:
+                    return {"ok": False}
+                tool.parameters(json.loads(frozen))
             policy = await self.policy(hass, ctx)
             if (not policy or policy.get("mode") != "approval" or policy.get("revision") != revision
                     or not await self.admin(hass, ctx) or asyncio.get_running_loop().time() >= deadline):
                 return {"ok": False}
-        except (HomeAssistantError, ValueError, TypeError, KeyError, probatio.Invalid):
+        except (HomeAssistantError, ValueError, TypeError, KeyError, probatio.Invalid, management.Rejected):
             return {"ok": False}
         try:
             async with asyncio.timeout(22):
-                result = await api.async_call_tool(llm.ToolInput(tool_name=name, tool_args=json.loads(frozen)))
+                if managed:
+                    result = await self.run_managed(hass, ctx, group, json.loads(frozen))
+                else:
+                    result = await api.async_call_tool(llm.ToolInput(tool_name=name, tool_args=json.loads(frozen)))
         except Exception:
             # The action may already have taken effect. Never retry it on another poll.
             return {"ok": False, "unknown": True}
@@ -394,6 +486,47 @@ class HomeCallTool(HomeTool):
         except (ValueError, TypeError, RecursionError):
             pass
         return {"ok": True, "data": '{"output_omitted":true}'}
+
+
+
+def _error(code):
+    return llm.ToolResult(data={"error": code}, error=True)
+
+
+class ManagementTool(llm.Tool):
+    """Expose HA administration as first-class MCP tools, without a second policy."""
+    integration = DOMAIN
+    annotations = WRITE
+
+    def __init__(self, group, calls):
+        self.group = group
+        self.calls = calls
+        self.name = management.PREFIX + group
+        summary, actions = management.GROUPS[group]
+        usage = "; ".join(f"{op}({keys})" for op, keys in actions.items())
+        self.description = (f"{summary} Use before opening a browser. Operations: {usage}. "
+                            "Arguments are a JSON object. ? marks optional fields. Only perform requested "
+                            "changes. Never repeat writes automatically or include credentials.")
+        self.parameters = probatio.Schema({
+            probatio.Required("operation", description="Operation or help"): probatio.In(["help", *actions]),
+            probatio.Optional("arguments_json", description="JSON object of operation fields, default {}"): str,
+        })
+
+    async def async_call(self, hass, tool_input, llm_context):
+        policy = await self.calls.policy(hass, llm_context)
+        if not policy:
+            return _error("full_access_disabled")
+        fields = tool_input.tool_args
+        try:
+            op = fields["operation"]
+            if op == "help":
+                return llm.ToolResult(data={"mode": policy["mode"], "description": self.description})
+            values = json.loads(fields.get("arguments_json", "{}"))
+            if not isinstance(values, dict) or "operation" in values:
+                return _error("invalid_arguments")
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return _error("invalid_arguments")
+        return await self.calls.manage(hass, llm_context, self.group, {"operation": op, **values}, policy)
 
 
 class SafeHomeAPI(llm.API):
@@ -415,11 +548,14 @@ class GatewayAPI(llm.API):
         self.tools = [cls(tls, entry, full_key) for cls in (
             GatewayTool, CheckTool, ReadTool, StatusTool, RequestTool, ExecuteTool, HomeTool, HomeCallTool
         )]
+        calls = self.tools[-1]
+        self.tools.extend(ManagementTool(name, calls) for name in management.GROUPS)
 
     async def async_get_api_instance(self, llm_context):
         visible = _allowed(llm_context, self.user_id)
         return llm.APIInstance(
-            api=self, llm_context=llm_context, api_prompt="",
+            api=self, llm_context=llm_context,
+            api_prompt="Prefer HA AI Gateway management tools over browser automation. Inspect help first.",
             tools=list(self.tools) if visible else [],
         )
 
@@ -458,7 +594,7 @@ async def _entity_action(hass, entry, job):
 
 
 _GROUP_FEATURE = "ha-device-registry-v1"
-_BRIDGE_PROTOCOL = {"major": 1, "version": "0.10.1", "features": [_GROUP_FEATURE]}
+_BRIDGE_PROTOCOL = {"major": 1, "version": "0.11.0", "features": [_GROUP_FEATURE]}
 
 
 def _supports_groups(protocol):

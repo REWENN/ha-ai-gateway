@@ -7,7 +7,7 @@ import {bridge} from '../ai_gateway/bridge.mjs';
 import {makeHandler} from '../ai_gateway/server.mjs';
 
 const key='a'.repeat(64), feature='ha-device-registry-v1';
-const modern={major:1,version:'0.10.1',features:[feature]};
+const modern={major:1,version:'0.11.0',features:[feature]};
 const native={id:'old',entity:'sensor.temp',mode:'read',revision:'r'};
 const grouped={id:'new',entity:'sensor.group',group:'lab',device:'device',key:'key',mode:'read',revision:'r'};
 

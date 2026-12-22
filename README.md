@@ -6,7 +6,7 @@ Ask your assistant how much disk space is left on your NAS, what the temperature
 
 We built HA AI Gateway to manage home infrastructure from a single conversation. The gateway stores connection credentials locally. Your MCP client does not need your SSH keys or device passwords. The assistant can discover available devices and invoke tools through [Home Assistant's native MCP server](https://www.home-assistant.io/integrations/mcp_server/). Results return to your MCP client. Desktop Commander is optional.
 
-**Version 0.10.1** · [Latest release](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Changelog](ai_gateway/CHANGELOG.md)
+**Version 0.11.0** · [Latest release](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Changelog](ai_gateway/CHANGELOG.md)
 
 ## Install without a ZIP file
 
@@ -32,6 +32,12 @@ You need Home Assistant OS on amd64 or aarch64, Home Assistant Core 2026.12 or l
 | “Update a test file.” | Install the [remote handler](ai_gateway/DOCS.md) on your server and allow specific files or commands. Review the old and proposed text in the request. |
 
 Start with “Show my HA AI Gateway devices and available checks. Do not change anything.” Then name the device and the check you want to run.
+
+## Manage Home Assistant from MCP
+
+Version 0.11.0 exposes seven tools under `ha_ai_gateway__` for integrations, Marketplace or HACS, Supervisor apps, configuration files, automations, dashboards and system maintenance. Ask the assistant to call `help` on the relevant tool first. Clients with a cached tool list can use `ha_ai_gateway__ha_tools` and `ha_ai_gateway__ha_call` as described in the [MCP guide](MCP.md). External sign-in and provider consent can still require a browser.
+
+**Before upgrading**, review the Home Assistant card. With full administration enabled, every MCP client linked to that administrator can install third-party code, modify configuration files and restart Core immediately. Choose approval mode to review individual requests. Back up before making changes and keep secrets out of tool inputs and logs.
 
 ## Who approves changes?
 

@@ -196,7 +196,7 @@ class RegistryTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(row["entity_label"] == "💡" * 80 and row["entity_original_name"] == "🌡" * 80
                             and row["room"] == "🏠" * 80 for row in result["rows"]))
         frame = {"result": {"token": "a" * 36, **result}, "initial": False, "full": True,
-                 "protocol": {"major": 1, "version": "0.10.1", "features": ["ha-device-registry-v1"]}}
+                 "protocol": {"major": 1, "version": "0.11.0", "features": ["ha-device-registry-v1"]}}
         self.assertLess(len(json.dumps(frame).encode()), 65_536)
         self.assertEqual(await self.job("verify", members=members, **flags), {"ok": False})
 

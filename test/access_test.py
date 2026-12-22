@@ -34,7 +34,7 @@ stubs = {
 path = Path(__file__).resolve().parents[1] / "custom_components/ha_ai_gateway/__init__.py"
 spec = importlib.util.spec_from_file_location("gateway_test", path)
 gw = importlib.util.module_from_spec(spec)
-with patch.dict(sys.modules, stubs):
+with patch.dict(sys.modules, {**stubs, "gateway_test": gw}):
     spec.loader.exec_module(gw)
 
 
@@ -61,6 +61,153 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
                                  tools=[tool("homeassistant__GetLiveContext", True),
                                         tool("other", True), tool("admin", False)]))
         self.api = gw.GatewayAPI(self.hass, None, self.entry, "test-key")
+
+
+    async def test_management_discovery_and_authority(self):
+        names = {t.name: t for t in self.api.tools}
+        tools = [names["ha_ai_gateway__" + name] for name in gw.management.GROUPS]
+        self.assertEqual(len(tools), 7)
+        for tool in tools:
+            self.assertTrue(tool.annotations.destructive)
+            self.assertIn("operation", probatio.to_openapi(tool.parameters,
+                          openapi_version="3.1.0")["properties"])
+        tool = names["ha_ai_gateway__apps"]
+        req = NS(tool_args={"operation": "start", "arguments_json": '{"slug":"core_test"}'})
+        async def run():
+            return await tool.async_call(self.hass, req, self.ctx)
+
+        policy = {"mode": "full", "revision": "v1"}
+        handler = self.enterContext(patch.object(gw.management, "execute", AsyncMock(return_value=({"done": True}, False))))
+        check = self.enterContext(patch.object(tool.calls, "policy", AsyncMock(side_effect=[None, policy, None])))
+        self.assertTrue((await run()).error)
+        self.assertTrue((await run()).error)
+        handler.assert_not_awaited()
+        check.side_effect = None
+        check.return_value = policy
+        self.assertTrue((await run()).data["done"])
+        handler.assert_awaited_once()
+        self.assertEqual(handler.await_args.args[2:], ("apps", {"operation": "start", "slug": "core_test"}))
+        for invalid in ['{"slug":"../auth"}', '{"slug":"ok","operation":"stop"}', '[]', '{"slug":"ok","extra":1}']:
+            req.tool_args["arguments_json"] = invalid
+            self.assertTrue((await run()).error)
+        handler.assert_awaited_once()
+
+    async def test_management_approval_is_exact_one_shot_and_uses_same_queue(self):
+        tools = {t.name: t for t in self.api.tools}
+        tool = tools["ha_ai_gateway__system"]
+        calls = tools["ha_ai_gateway__ha_call"]
+        self.assertIs(tool.calls, calls)
+        policy = {"mode": "approval", "revision": "r1"}
+        self.enterContext(patch.object(calls, "policy", AsyncMock(return_value=policy)))
+        handler = self.enterContext(patch.object(gw.management, "execute", AsyncMock(return_value=({"done": True}, False))))
+        async def propose(hass, ctx, revision, name, frozen):
+            calls.pending["x"] = (ctx, revision, name, frozen, asyncio.get_running_loop().time() + 60)
+            return NS(data={"request": "x", "name": name, "revision": revision, "arguments_json": frozen})
+        self.enterContext(patch.object(calls, "propose", propose))
+        req = NS(tool_args={"operation": "backup"})
+        job = (await tool.async_call(self.hass, req, self.ctx)).data
+        handler.assert_not_awaited()
+        self.assertFalse((await calls.approved(self.hass, {**job, "name": "ha_ai_gateway__files"}))["ok"])
+        self.assertFalse((await calls.approved(self.hass, job))["ok"])
+        job = (await tool.async_call(self.hass, req, self.ctx)).data
+        self.user.is_admin = False
+        self.assertFalse((await calls.approved(self.hass, job))["ok"])
+        self.user.is_admin = True
+        job = (await calls.async_call(self.hass, NS(tool_args={"tool": tool.name,
+            "arguments_json": '{"operation":"backup"}'}), self.ctx)).data
+        self.assertTrue((await calls.approved(self.hass, job))["ok"])
+        self.assertFalse((await calls.approved(self.hass, job))["ok"])
+        handler.assert_awaited_once()
+
+    async def test_dashboard_card_patch_is_scoped_and_versioned(self):
+        m = gw.management
+        config = {"views": [{"cards": [{"type": "markdown", "content": "old"}]}, {"cards": []}]}
+        args = {"sha256": m.revision(config), "path": ["views", 0, "cards"], "value": {"type": "tile"}}
+        changed = m.edit_dashboard(config, "append", args)
+        self.assertEqual(len(config["views"][0]["cards"]), 1)
+        self.assertEqual(changed["views"][1], config["views"][1])
+        self.assertEqual(changed["views"][0]["cards"][1]["type"], "tile")
+        with self.assertRaisesRegex(m.Rejected, "conflict"):
+            m.edit_dashboard(changed, "append", args)
+        with self.assertRaises(m.Rejected):
+            m.validate("dashboards", {"operation": "remove", "path": [-1], "sha256": "abc"})
+        with self.assertRaises(m.Rejected):
+            m.edit_dashboard(config, "set", dict(args, path=["views", 0, "cards", 999]))
+
+    async def test_marketplace_hacs_and_supervisor_routes(self):
+        m = gw.management
+        ws = self.enterContext(patch.object(m, "ws", AsyncMock(return_value=[
+            {"id": "11", "full_name": "org/project", "local_path": "private", "installed": True}])))
+        for backend, command in (("marketplace", "install"), ("hacs", "download")):
+            self.hass.config_entries = NS(async_entries=lambda name:
+                [NS(state=NS(value="loaded"))] if name == backend else [])
+            data = await m.marketplace(self.hass, self.user, "search", {"query": "project"})
+            self.assertEqual(data["items"], [{"id": "11", "full_name": "org/project", "installed": True}])
+            with self.assertRaisesRegex(m.Rejected, "repository_state_changed"):
+                await m.marketplace(self.hass, self.user, "install", {"repository": "11"})
+            await m.marketplace(self.hass, self.user, "update", {"repository": "11"})
+            self.assertEqual(ws.await_args.args[2], f"{backend}/repository/{command}")
+        send = self.enterContext(patch.object(m, "supervisor", AsyncMock(return_value={
+            "options": {"password": "hidden", "server": "stay", "mode": 0}})))
+        info = await m.apps(self.hass, "info", {"slug": "foo"})
+        self.assertNotIn("hidden", str(info))
+        await m.apps(self.hass, "configure", {"slug": "foo", "options": {"mode": 1}})
+        self.assertEqual(send.await_args.args[1:], ("/addons/foo/options",
+            {"options": {"password": "hidden", "server": "stay", "mode": 1}}))
+        await m.apps(self.hass, "install", {"slug": "foo"})
+        self.assertEqual(send.await_args.args[1:], ("/store/addons/foo/install", {"background": True}))
+
+    async def test_integration_disable_uses_unambiguous_id_and_real_caller(self):
+        entries = [NS(entry_id="1234abcd", disabled_by=None)]
+        setter = AsyncMock(return_value=True)
+        self.hass.config_entries = NS(async_entries=lambda _: entries, async_set_disabled_by=setter)
+        self.enterContext(patch.dict(sys.modules, {
+            "homeassistant.config_entries": NS(ConfigEntryDisabler=NS(USER="user"))}))
+        m = gw.management
+        request = {"operation": "disable", "entry_id": "mqtt:abcd"}
+        await m.execute(self.hass, self.ctx, "integrations", request)
+        setter.assert_awaited_once_with("1234abcd", "user")
+        entries.append(NS(entry_id="1111abcd"))
+        with self.assertRaises(m.Rejected):
+            await m.execute(self.hass, self.ctx, "integrations", request)
+        self.user.is_admin = False
+        with self.assertRaisesRegex(m.Rejected, "forbidden"):
+            await m.execute(self.hass, self.ctx, "integrations", request)
+
+    async def test_file_paths_reject_secret_storage_and_escape(self):
+        m = gw.management
+        for name in ("../configuration.yaml", "/etc/a.yaml", ".storage/key.json", "secrets.yaml",
+                     "dir\\file.py", "ha_ai_gateway/example.py", "x/../key.py", "a/secret.json"):
+            with self.assertRaises(m.Rejected):
+                m.files(".", "read", {"path": name})
+
+    @unittest.skipUnless(sys.platform == "linux", "HA uses POSIX directory descriptors")
+    async def test_file_edits_and_automation_conflict(self):
+        import tempfile
+        import json
+        m = gw.management
+        self.enterContext(patch.dict(sys.modules, {
+            "homeassistant.util.yaml": NS(dump=json.dumps, parse_yaml=json.loads)}))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            opts = {"path": "test.py", "sha256": "new", "text": "a = 1"}
+            first = m.files(root, "write", opts)
+            self.assertEqual(m.files(root, "read", {"path": "test.py"})["text"], "a = 1")
+            with self.assertRaisesRegex(m.Rejected, "conflict"):
+                m.files(root, "write", opts)
+            m.files(root, "replace", {**opts, "old": "1", "text": "2", "sha256": first["sha256"]})
+            self.assertEqual((root / "test.py").read_text(), "a = 2")
+            (root / "link.py").symlink_to(root / "test.py")
+            with self.assertRaises(OSError):
+                m.files(root, "read", {"path": "link.py"})
+            (root / "automations.yaml").write_text("[]")
+            data = m.automation_store(root, "get", {"id": "demo"})
+            data.update(id="demo", config={"alias": "Demo"})
+            saved = m.automation_store(root, "save", data)
+            with self.assertRaisesRegex(m.Rejected, "conflict"):
+                m.automation_store(root, "delete", data)
+            m.automation_store(root, "delete", saved)
+            self.assertEqual((root / "automations.yaml").read_text(), "[]")
 
     async def test_native_scope(self):
         safe = gw.SafeHomeAPI(self.hass, "safe", "Safe")

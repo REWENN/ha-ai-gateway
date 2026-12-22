@@ -436,7 +436,7 @@ function renderFields(){
     $('modeHint').textContent={
       read:'Административные вызовы через шлюз закрыты. Права отдельных объектов задаются в их карточках.',
       approval:'Каждый вызов инструмента администрирования HA ждёт вашего решения в разделе «Заявки» до 10 минут. Нужен пользователь MCP с правами администратора. Общий полный доступ можно оставить выключенным.',
-      full:'Включённый общий доступ разрешает администрирование всей системы без подтверждения, включая устройства с отдельными ограничениями.'
+      full:'Все MCP-клиенты привязанного администратора смогут устанавливать код, изменять файлы и перезапускать HA без подтверждения. Доступ распространяется и на устройства с отдельными ограничениями.'
     }[el('mode').value];
     return;
   }
@@ -560,7 +560,7 @@ form.onsubmit=e=>{
     if(auth==='key'&&user!==editing.shellUser&&!confirm('Использовать отдельный ключ для '+user+'@'+editing.host+'? Проверьте, кому доступен этот ключ на сервере.'))return;
     return save({op:'unlock',restoreSSH,id:editing.id,user,auth,secret:auth==='password'?el('shellPassword').value:undefined,confirmUser:user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
   }
-  if(mode==='full'&&editing?.mode!=='full'&&!confirm(home?'Открыть администрирование всего HA при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
+  if(mode==='full'&&editing?.mode!=='full'&&!confirm(home?'Разрешить установку кода, запись конфигурации и управление всем HA без заявок при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
   if(home&&mode==='approval'&&editing.mode!==mode&&!confirm('Разрешить заявки на администрирование всего HA? Изменение режима аннулирует ожидающие заявки HA.'))return;
   if(home)return save({op:'home',mode});
   const data={id:v('id'),label:v('label'),mode,op:editing?'edit':'add',published:el('published').checked};
@@ -792,7 +792,15 @@ function paint(saved){
     make(top,'span',d.access?modes.shell:caption+(d.mode==='full'&&!db.bridge.master?' · не активен':''),'pill '+(d.access?'shell':d.mode));
     const buttons=make(row,'div','','actions');
     const edit=make(buttons,'button','Настроить','small');edit.onclick=()=>open(d,isHome);
-    if(isHome)return;
+    if(isHome){
+      const scope=make(row,'details','');
+      make(scope,'summary','Возможности агента в Home Assistant');
+      make(scope,'small','Интеграции и Marketplace / HACS, приложения Supervisor, файлы YAML и Python, автоматизации, дашборды, проверка конфигурации, резервные копии и перезапуск Core.');
+      make(scope,'small',d.mode==='read'?'Администрирование закрыто. Доступ к отдельным устройствам задаётся в их карточках.':
+        d.mode==='approval'?'Каждый вызов требует решения владельца. Проверяйте код и источник пакетов перед установкой.':
+        db.bridge.master?'Все MCP-клиенты привязанного администратора могут менять конфигурацию и устанавливать код без заявок.':'Общий доступ отключён или нет связи с интеграцией.');
+      return;
+    }
     if(d.type==='ha_device'){
       const remove=make(buttons,'button','Удалить','small error');remove.onclick=()=>removeDevice(d,remove);
       const group=make(row,'details','');make(group,'summary','Выбранные сущности · '+d.members.length);
