@@ -103,6 +103,9 @@ test('owner changes active SSH expiry in place, confirms manual mode, and can st
   assert.equal(writes.length,1);
   assert.equal(reg.shell.info(ssh.id).expires,longer.expires);
   await confirm.check();
+  const restore=a.locator('#deviceForm [name=restoreSSH]');
+  assert.equal(await restore.isChecked(),false);
+  await restore.check();
   const manual=a.waitForResponse(mutation);
   await a.locator('#saveDevice').click();
   assert.equal((await manual).status(),200);
@@ -110,6 +113,8 @@ test('owner changes active SSH expiry in place, confirms manual mode, and can st
   assert.equal(reg.shell.info(ssh.id).session,initial.session);
   assert.equal(reg.shell.info(ssh.id).expires,null);
   const manualRev=persistedWithoutRebuild(extendedRev);
+  assert.equal(reg.list().rows[0].restoreSSH,true);
+  await row(a).getByText('Автовосстановление SSH включено').waitFor();
   await row(a).getByText(/До отключения/).waitFor();
   await date(a).waitFor({state:'detached'});
   await crossTab(async()=>{
@@ -124,6 +129,7 @@ test('owner changes active SSH expiry in place, confirms manual mode, and can st
   await row(a).getByRole('button',{name:'Проверить связь',exact:true}).waitFor();
   assert.equal(reg.shell.info(ssh.id),undefined);
   persistedWithoutRebuild(manualRev);
+  assert(!reg.list().rows[0].restoreSSH);
   await crossTab(()=>row(b).getByRole('button',{name:'Проверить связь',exact:true}).waitFor());
   assert.deepEqual(counts,{a:1,b:1});
   assert.equal(writes.length,3);

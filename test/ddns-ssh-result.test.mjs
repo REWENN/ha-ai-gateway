@@ -43,7 +43,7 @@ test('one connection builder forces IPv4 only for DDNS across all four SSH comma
 test('a POSIX receipt distinguishes an application exit of 84 or 255 from channel status and preserves stdout',()=>{
   for(const code of [0,84,255]){
     const a=prepareOrdinarySSH(target,`printf '%s\\n' "d'Artagnan"; exit ${code}`);
-    const out=execFileSync('/bin/sh',['-c',a.command],{encoding:'utf8'});
+    const out=execFileSync(process.env.HAIG_TEST_SH||'/bin/sh',['-c',a.command],{encoding:'utf8'});
     assert.deepEqual(ordinaryResult(a,out,'ordinary stderr'),{stdout:"d'Artagnan\n",stderr:'ordinary stderr',exit:code});
   }
 });

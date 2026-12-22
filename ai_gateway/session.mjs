@@ -40,7 +40,7 @@ export function runCommand(target,key,command,signal,timeout){
   }));
 }
 
-// Keys survive a restart. Authority to use them never does.
+// Live tokens and passwords never survive a restart. Only the registry may reauthorize a key.
 export function sessions(root,items,visible,status,log,run=runCommand,now=Date.now,guard=()=>{}){
   const live=new Map(),busy=new Set();
   const file=join(root,'ssh-history.json');
@@ -98,11 +98,12 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
       s.timer=timer;
     }
   }
-  function reschedule(id,token,minutes,confirmManual){
+  function reschedule(id,token,minutes,confirmManual,beforeChange=()=>{}){
     const at=now(),s=active(id,at);
     requireAccess(s&&s.token===token,'SESSION_ENDED',409);
     requireAccess([15,60,0].includes(minutes),'INVALID_DURATION',400);
     if(minutes===0&&s.until!==null)requireAccess(confirmManual===true,'CONFIRM_MANUAL',400);
+    beforeChange();
     setDeadline(id,s,minutes,at);
     log({id,kind:'shell',state:'rescheduled',minutes,at:new Date(at).toISOString()});
   }
@@ -128,14 +129,17 @@ export function sessions(root,items,visible,status,log,run=runCommand,now=Date.n
     const s=active(id),target=items.get(id);
     requireAccess(s && s.token===token);
     const login=action==='session_login';
-    if(!login)requireAccess(target.actions.includes(action) && target.ssh.actions.includes(action));
-    const text=login?'id -un':builtinCommand(target.ssh,action);
+    const admin=action==='session_admin';
+    if(!login&&!admin)requireAccess(target.actions.includes(action) && target.ssh.actions.includes(action));
+    const text=login?'id -un':admin?'sudo -n id -u':builtinCommand(target.ssh,action);
     const start=now();
     const r=await execute({id,kind:'shell',name:token,text},'ingress');
     const info={id,action,request:r.request,at:new Date(start).toISOString(),ms:now()-start,user:s.user};
     const fail=issue=>({...info,state:'error',data:{issues:[issue]}});
     if(active(id)!==s)return fail('REVOKED');
+    if(admin && r.state==='failed')return fail('SSH_SUDO_DENIED');
     if(r.state!=='ok')return fail(r.error||'SSH_REMOTE');
+    if(admin)return r.stdout.trim()==='0'?{...info,state:'ok',data:{issues:[]}}:fail('SSH_SUDO_DENIED');
     if(login){
       if(r.stdout.trim()!==s.user)return fail('SSH_WRONG_USER');
       return {...info,state:'ok',data:{issues:[]}};

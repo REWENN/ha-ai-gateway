@@ -7,7 +7,7 @@ import {bridge} from '../ai_gateway/bridge.mjs';
 import {makeHandler} from '../ai_gateway/server.mjs';
 
 const key='a'.repeat(64), feature='ha-device-registry-v1';
-const modern={major:1,version:'0.10.0',features:[feature]};
+const modern={major:1,version:'0.10.1',features:[feature]};
 const native={id:'old',entity:'sensor.temp',mode:'read',revision:'r'};
 const grouped={id:'new',entity:'sensor.group',group:'lab',device:'device',key:'key',mode:'read',revision:'r'};
 
@@ -22,7 +22,7 @@ test('authenticated bridge status distinguishes offline, legacy, malformed, miss
   assert.equal(b.status().compatibility.state,'offline');
   for(const [proto,state] of [[undefined,'legacy'],[null,'incompatible'],[{...modern,major:99},'incompatible'],
     [{...modern,features:[{},feature]},'incompatible'],[{...modern,features:['future-feature']},'partial'],
-    [{...modern,version:'0.10.1'},'partial'],[modern,'ok']]){
+    [{...modern,version:'0.10.0'},'partial'],[modern,'ok']]){
     const reading=b.run(native), response=await ask(proto===undefined?{}:{protocol:proto});
     assert.equal(response.status,200);
     const job=await response.json();

@@ -3,8 +3,8 @@ import {expandGroup,memberId,normalizedGroup,registryId,roomLabel,VERIFIED_GROUP
 import {validPassword} from './ssh.mjs';
 import {sessions} from './session.mjs';
 import {execFileSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, rmdirSync} from 'node:fs';
+import {randomUUID,createHash} from 'node:crypto';
+import {lstatSync,existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, rmdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {parseConfig,diagnostics} from './gateway.mjs';
 
@@ -162,7 +162,7 @@ function normalize(input,old,metadataByMember){
   return d;
 }
 
-export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,configDir='/config',sourceOptions={}){
+export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,configDir='/config',sourceOptions={},pairKey){
   const owner=raw.approver_id, original=parseConfig(raw);
   const sourceDDNS=sourceManager(items,configDir,sourceOptions);
   const path=join(root,'devices.json');
@@ -176,6 +176,72 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
   function getSlot(t){
     const row=db.shellKeys?.find(r=>r.id===t.id);
     return t.ssh && row?.binding===binding(t)?row.slot:undefined;
+  }
+  // The policy is an owner decision, never a serialized SSH session. Re-pairing,
+  // credential rotation and device edits invalidate the exact authorization.
+  const retries=new Map(),restoring=new Set();
+  let epoch=0;
+  const policy=id=>db.restoreSSH?.find(r=>r.id===id);
+  function fingerprint(t,user){
+    const slot=t.shared?undefined:getSlot(t);
+    requireValue(owner && (t.shared?t.password===undefined&&user===t.ssh.user:!!slot),'RESTORE_KEY');
+    const dir=t.keyDir??configDir;
+    const key=t.shared?join(dir,t.id+'.key'):join(root,slot+'.shell.key');
+    const digest=createHash('sha256');
+    digest.update(JSON.stringify([owner,pairKey,t.id,t.revision,binding(t),t.shared,slot,user,t.sourceDdns]));
+    for(const path of [key,join(dir,'known_hosts')]){
+      const st=lstatSync(path);
+      requireValue(st.isFile() && st.size && st.size<=1024*1024,'RESTORE_KEY');
+      digest.update(String(st.size)+':').update(readFileSync(path));
+    }
+    return digest.digest('hex');
+  }
+  function savePolicy(id,enabled,next){
+    const old=policy(id);
+    if(!old&&!enabled&&!next)return;
+    next??={...db};
+    const user=shell.info(id)?.ssh_user;
+    if(enabled)requireValue(shell.info(id)?.auth==='key','RESTORE_KEY');
+    next.restoreSSH=(next.restoreSSH||[]).filter(r=>r.id!==id);
+    if(enabled)next.restoreSSH.push({id,user,binding:fingerprint(items.get(id),user)});
+    next.rev=randomUUID();
+    try{save(path,JSON.stringify(next))}catch{requireValue(false,'SAVE_FAILED')}
+    db=next;
+    retries.delete(id);
+    if(old||enabled)log({id,kind:'shell',state:enabled?'restore_enabled':'restore_disabled',at:new Date().toISOString()});
+  }
+  function disconnect(){
+    epoch++;retries.clear();shell.closeAll();
+  }
+  async function recover(grant){
+    const {id,user}=grant,t=items.get(id),generation=epoch;
+    if(!t?.ssh||!visible.has(id)||shell.info(id)||restoring.has(id)||Date.now()<(retries.get(id)??0))return;
+    restoring.add(id);
+    const current=()=>generation===epoch && bridgeStatus().master && policy(id)===grant &&
+      items.get(id)===t && visible.has(id) && !shell.info(id);
+    try{
+      if(!current())return;
+      requireValue(fingerprint(t,user)===grant.binding,'RESTORE_CHANGED');
+      if(t.sourceDdns){
+        const result=await sourceDDNS.perform(id,'check');
+        requireValue(result.state==='verified' && result.active===true && !result.pendingUntil,'RESTORE_DDNS');
+        if(!current())return;
+        requireValue(fingerprint(t,user)===grant.binding,'RESTORE_CHANGED');
+      }
+      sourceDDNS.guard(t);
+      shell.open(id,t.shared?undefined:getSlot(t),0,user,undefined,t.shared);
+      db.rev=randomUUID();
+      retries.delete(id);
+      log({id,kind:'shell',state:'restored',at:new Date().toISOString()});
+    }catch(e){
+      if(current()){
+        retries.set(id,Date.now()+60000);
+        log({id,kind:'shell',state:'restore_failed',reason:e.reason||'RESTORE_KEY',at:new Date().toISOString()});
+      }
+    }finally{restoring.delete(id)}
+  }
+  async function restore(){
+    if(bridgeStatus().master && db.restoreSSH?.length)await Promise.all(db.restoreSSH.map(recover));
   }
   function compile(data){
     requireValue(data.version===1 && ['read','approval','full'].includes(data.home));
@@ -271,6 +337,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       row.shared=t.shared;
       if(t.sourceDdns)row.sourceStatus=sourceDDNS.summary(row.id);
       row.access=shell.info(row.id);
+      if(policy(row.id))row.restoreSSH=true;
       if(!t.shared){
         row.shellKey=shell.publicKey(getSlot(t));
         row.shellUser=db.shellKeys?.find(k=>k.id===row.id)?.user??row.user;
@@ -281,11 +348,22 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
   function update(input,metadataByMember,compact=false){
     requireValue(input && input.rev===db.rev,'STALE');
     const {op,id}=input,target=items.get(id);
+    if(op==='reschedule'||op==='unlock'){
+      requireValue(input.restoreSSH===undefined||typeof input.restoreSSH==='boolean','RESTORE_KEY');
+      requireValue(!input.restoreSSH || input.minutes===0,'INVALID_DURATION');
+    }
+    function opened(next){
+      try{savePolicy(id,input.restoreSSH===true,next)}
+      catch(e){shell.stop(id);throw e}
+      db.rev=randomUUID();
+      if(next)catalogRev=db.rev;
+      return compact?status():list();
+    }
     if(op==='reschedule'){
       requireValue(target?.ssh && visible.has(id));
-      requireValue(Object.keys(input).every(k=>['op','id','rev','session','minutes','confirmManual'].includes(k)));
-      shell.reschedule(id,input.session,input.minutes,input.confirmManual);
-      // Live authority only. Do not write devices.json or refresh the static catalog.
+      requireValue(Object.keys(input).every(k=>['op','id','rev','session','minutes','confirmManual','restoreSSH'].includes(k)));
+      shell.reschedule(id,input.session,input.minutes,input.confirmManual,
+        ()=>savePolicy(id,input.restoreSSH===true));
       db.rev=randomUUID();
       return compact?status():list();
     }
@@ -298,16 +376,15 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
         requireValue(op==='unlock' && input.auth==='shared' && input.confirm===true &&
           input.user===undefined && input.secret===undefined,'DENIED');
         shell.open(id,undefined,input.minutes,target.ssh.user,undefined,true);
-        db.rev=randomUUID();
-        return compact?status():list();
+        return opened();
       }
       requireValue(input.auth!=='shared','DENIED');
       if(op==='unlock' && input.auth==='password'){
         requireValue(input.confirm===true && validPassword(input.secret),'CREDENTIAL');
         requireValue(typeof input.user==='string');
+        requireValue(!input.restoreSSH,'RESTORE_KEY');
         shell.open(id,undefined,input.minutes,input.user,input.secret);
-        db.rev=randomUUID();
-        return compact?status():list();
+        return opened();
       }
       if(op==='prepare'){
         requireValue(!getSlot(target));
@@ -323,12 +400,12 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
         shell.open(id,getSlot(target),input.minutes,input.user);
         if(input.user!==profile.user){
           profile.user=input.user;
-          data.rev=randomUUID();
-          try{save(path,JSON.stringify(data))}catch{shell.stop(id);requireValue(false,'SAVE_FAILED')}
-          db=data;catalogRev=db.rev;
+          return opened(data);
         }
-      }else shell.stop(id);
-      if(op!=='prepare'){
+        return opened();
+      }else{
+        savePolicy(id,false);
+        shell.stop(id);
         db.rev=randomUUID();
         return compact?status():list();
       }
@@ -360,6 +437,7 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
       if(idx===-1)data.rows.push(row);else data.rows[idx]=row;
     }
     data.rev=randomUUID();
+    if((op==='edit'||op==='remove')&&data.restoreSSH)data.restoreSSH=data.restoreSSH.filter(r=>r.id!==id);
     const compiled=compile(data);
     const oldSlot=target && getSlot(target);
     const removeSlot=oldSlot && (op==='remove'||(op==='edit' && binding(compiled.map.get(id))!==binding(target)));
@@ -387,6 +465,11 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     // Only the owner sees these few live rows. Do not compile the device list, read public
     // keys, load group members or include history on the heartbeat.
     const rows=new Map(shell.activeRows().map(r=>[r.id,r]));
+    for(const {id} of db.restoreSSH||[]){
+      const row=rows.get(id)??{id};
+      row.restoreSSH=true;
+      rows.set(id,row);
+    }
     for(const id of ddnsIds){
       const sourceStatus=sourceDDNS.summary(id);
       if(!sourceStatus)continue;
@@ -554,5 +637,5 @@ export function devices(raw,items,root,log,bridgeStatus=()=>({}),discover,config
     }catch(e){send(({PAYLOAD_TOO_LARGE:413,REGISTRY_UNAVAILABLE:503,GROUP_SAVE_BUSY:409,SESSION_ENDED:409})[e.reason]||400,
       {error:e.reason||'INVALID_DEVICE'})}
   }
-  return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,sourceDDNS,get home(){return db.home},get homeRevision(){return homeRevision},get catalogRevision(){return catalogRev}};
+  return {visible,legacy,changeIds,owns,handler,inventory,list,update,shell,sourceDDNS,restore,disconnect,get home(){return db.home},get homeRevision(){return homeRevision},get catalogRevision(){return catalogRev}};
 }

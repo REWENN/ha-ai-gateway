@@ -1,7 +1,7 @@
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 
 const FEATURE='ha-device-registry-v1';
-const HELLO={major:1,version:'0.10.0',features:[FEATURE]};
+const HELLO={major:1,version:'0.10.1',features:[FEATURE]};
 function negotiate(value){
   if(value===undefined)return {state:'legacy',features:[]};
   const version=typeof value?.version==='string' && /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/.test(value.version)?value.version:undefined;
@@ -12,7 +12,7 @@ function negotiate(value){
 }
 
 // Core pulls typed HA operations over mTLS. No inbound Core port or admin API token.
-export function bridge(items,key,onDisable=()=>{}){
+export function bridge(items,key,onDisable=()=>{},onReady=()=>{}){
   const pending=new Map();
   let notify,lastSeen=0,master=false,peer=negotiate();
   const online=()=>Date.now()-lastSeen<40000;
@@ -29,6 +29,7 @@ export function bridge(items,key,onDisable=()=>{}){
       if(initial || !full || Date.now()-lastSeen>=40000)onDisable();
       lastSeen=Date.now(); master=full===true;
       const current=peer=negotiate(protocol);
+      if(master && current.state!=='incompatible')onReady();
       const modern=protocol!==undefined;
       const reply=payload=>send(200,modern?{...payload,_protocol:HELLO}:payload);
       const compatible=j=>!(j.registry||j.target?.group) || (supports()&&current.features.includes(FEATURE));

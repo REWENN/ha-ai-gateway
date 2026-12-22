@@ -100,8 +100,8 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
   const items = parseConfig(raw);
   const fullKey=pair?.full??(existsSync(dir+'/full.key') ? read(dir+'/full.key','utf8').trim() : undefined);
   let registry;
-  const link=bridge(items,fullKey,()=>registry?.shell.closeAll());
-  registry=root?devices(raw,items,root,log,link.status,link.registry,dir):null;
+  const link=bridge(items,fullKey,()=>registry?.disconnect(),()=>registry?.restore());
+  registry=root?devices(raw,items,root,log,link.status,link.registry,dir,{},fullKey):null;
   const execute = gateway(items,log,(t,a)=>{
     if(t.ssh && a!=='https' && a!=='pilot')registry?.sourceDDNS.guard(t);
     return t.entity?link.run(t):run(t,a,t.keyDir??dir);
@@ -140,7 +140,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     if(!existsSync('/config/targets.json')){
       startManaged(build);
-      console.log('HA AI Gateway 0.10.0 • Ingress ready');
+      console.log('HA AI Gateway 0.10.1 • Ingress ready');
     }else{
     const raw = JSON.parse(read('/config/targets.json','utf8'));
     const {ingress,agent,mcp} = build(raw,'/config',undefined,'/data/haig-devices');

@@ -6,7 +6,7 @@ Ask your assistant how much disk space is left on your NAS, what the temperature
 
 We built HA AI Gateway to manage home infrastructure from a single conversation. The gateway stores connection credentials locally. Your MCP client does not need your SSH keys or device passwords. The assistant can discover available devices and invoke tools through [Home Assistant's native MCP server](https://www.home-assistant.io/integrations/mcp_server/). Results return to your MCP client. Desktop Commander is optional.
 
-**Version 0.10.0** · [Latest release](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Changelog](ai_gateway/CHANGELOG.md)
+**Version 0.10.1** · [Latest release](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Changelog](ai_gateway/CHANGELOG.md)
 
 ## Install without a ZIP file
 
@@ -40,6 +40,8 @@ Read-only access is the default. In **Require approval in HA** mode, the owner c
 **Set up each new server once.** Enter the username and select a key or password. Checks, named operations and full sessions share one account by default. The server account determines operating system privileges. The gateway limits which actions are available through MCP. For a separate maintenance login, open **Configure → Advanced SSH settings → Separate accounts**. Existing servers retain their separate login settings after an upgrade.
 
 **Full access · SSH** permits arbitrary commands with the selected account's privileges for 15 minutes, one hour, or until manually disabled. Check-specific permissions do not limit this mode. Home Assistant administration is configured separately and may affect entities outside your device cards. Keep passwords out of chat messages and command text.
+
+Key-based sessions set to **Until manually disabled** can optionally reopen after Core or the app restarts. This is off by default. Reconnection requires the global switch, unchanged credentials and a confirmed source address when DDNS is configured. Clients must fetch a fresh session ID. Closing the session manually cancels restoration. The **Check sudo** button tests `sudo -n id -u` without changing server permissions.
 
 ## Supported clients and models
 
