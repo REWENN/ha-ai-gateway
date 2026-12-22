@@ -1,6 +1,10 @@
 {
   "domain": "ha_ai_gateway",
   "name": "HA AI Gateway",
+  "after_dependencies": [
+    "hassio",
+    "lovelace"
+  ],
   "codeowners": ["@REWENN"],
   "config_flow": true,
   "dependencies": [
