@@ -1,5 +1,6 @@
 import {startManaged} from './setup.mjs';
 import { changes,remote } from './changes.mjs';
+import {keeneticClient} from './keenetic.mjs';
 import {devices} from './devices.mjs';
 import {bridge} from './bridge.mjs';
 import http from 'node:http';
@@ -102,12 +103,16 @@ export function build(raw,dir='/config',log=record=>console.log(JSON.stringify(r
   let registry;
   const link=bridge(items,fullKey,()=>registry?.disconnect(),()=>registry?.restore());
   registry=root?devices(raw,items,root,log,link.status,link.registry,dir,{},fullKey):null;
+  const routers=keeneticClient();
+  const current=t=>items.get(t.id)?.revision===t.revision && registry.visible.has(t.id);
   const execute = gateway(items,log,(t,a)=>{
+    if(t.router)return routers.check(t,a,()=>current(t));
     if(t.ssh && a!=='https' && a!=='pilot')registry?.sourceDDNS.guard(t);
     return t.entity?link.run(t):run(t,a,t.keyDir??dir);
   });
   const changeIds=registry?.changeIds ?? raw.mcp_changes ?? [];
   const requests=changes(items,raw.approver_id,(t,p)=>{
+    if(t.router)return routers.execute(t,p.text,()=>current(t));
     if(t.ssh)registry?.sourceDDNS.guard(t);
     return t.entity?link.operation(t,p):remote(t,t.keyDir??dir,p);
   },log,Date.now,changeIds,fullKey,registry?.shell,registry?{
@@ -140,7 +145,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     if(!existsSync('/config/targets.json')){
       startManaged(build);
-      console.log('HA AI Gateway 0.11.0 • Ingress ready');
+      console.log('HA AI Gateway 0.12.0 • Ingress ready');
     }else{
     const raw = JSON.parse(read('/config/targets.json','utf8'));
     const {ingress,agent,mcp} = build(raw,'/config',undefined,'/data/haig-devices');

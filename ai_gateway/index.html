@@ -15,7 +15,7 @@ p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-he
 .ok{color:#77e1c4}.warning,.busy{color:#ffd27a}.error,.denied{color:#ff9999}
 #queue small{overflow-wrap:anywhere} .preview{background:#0b141a;padding:12px;border-radius:8px;tab-size:4} #refresh{font-size:13px;padding:5px 10px;margin-left:10px}
 </style>
-<main><header><svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect width="128" height="128" rx="30" fill="#102936"/><path d="M24 59L64 24L104 59M32 54V95H47M96 54V95H81" stroke="#62E6CC" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="47" cy="95" r="8" fill="#62E6CC"/><circle cx="81" cy="95" r="8" fill="#62E6CC"/><path d="M64 44Q68 62 84 65Q68 68 64 86Q60 68 44 65Q60 62 64 44" fill="#FAFFFF"/></svg><h1>HA AI Gateway</h1><small>0.11.0 · Устройства и права</small></header>
+<main><header><svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect width="128" height="128" rx="30" fill="#102936"/><path d="M24 59L64 24L104 59M32 54V95H47M96 54V95H81" stroke="#62E6CC" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="47" cy="95" r="8" fill="#62E6CC"/><circle cx="81" cy="95" r="8" fill="#62E6CC"/><path d="M64 44Q68 62 84 65Q68 68 64 86Q60 68 44 65Q60 62 64 44" fill="#FAFFFF"/></svg><h1>HA AI Gateway</h1><small>0.12.0 · Устройства и права</small></header>
 <section><h2>Заявки <button id="refresh">Обновить</button></h2><div id="queue" aria-live="polite"></div></section>
 <p id="bridgeCompatibility" class="note" role="status" hidden></p>
 <!-- DEVICES -->
@@ -24,6 +24,8 @@ p,pre{margin:0;width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;max-he
 <script>
 const labels={https:'HTTPS',pilot:'Отчёт пилота',disk:'Диск',memory:'Память',uptime:'Время работы',failed:'Сбои служб',cpu:'Нагрузка CPU',inodes:'Иноды',service:'Статус службы'};
 const errors={VERIFY_MANUALLY:'Проверьте фактический результат. Не повторяйте команду автоматически',SSH_DDNS_PENDING:'Проверяется новый адрес DDNS. Дождитесь окончания сверки',SSH_DDNS_PROTOCOL:'SSH вернул служебный ответ вместо результата команды',SSH_FORMAT:'Ответ не соответствует формату проверки',SSH_HOST_KEY:'Ключ SSH узла не совпадает или неизвестен',SSH_AUTH:'Не удалось подтвердить доступ по SSH',SSH_CONNECT:'Не удалось подключиться по SSH',SSH_DNS:'Не удалось найти адрес узла',SSH_TIMEOUT:'Истекло время ожидания SSH',SSH_BINARY_MISSING:'Клиент SSH не найден',SSH_REMOTE:'Удалённая команда завершилась с ошибкой',SSH_ERROR:'Ошибка SSH',SSH_OUTPUT_LIMIT:'Превышен лимит вывода SSH',SSH_CONFIG:'Ошибка настройки SSH',SERVICE_INACTIVE:'Служба не активна',FAILED_UNITS:'Есть сбойные службы',DISK_LOW:'Мало свободного места на диске',INODES_LOW:'Мало свободных инодов',MEMORY_LOW:'Мало свободной памяти'};
+Object.assign(labels,{router:'Состояние роутера',firmware:'Версия KeeneticOS',interfaces:'Интерфейсы и интернет',clients:'Клиенты сети',wifi:'Wi-Fi',mesh:'Узлы Mesh',vpn:'Интерфейсы VPN'});
+Object.assign(errors,{ROUTER_AUTH:'Вход отклонён или сеанс истёк. Проверьте учётную запись веб-конфигуратора',ROUTER_CONNECT:'Проверьте адрес, порт, схему и сертификат Keenetic',ROUTER_PROTOCOL:'Неожиданный ответ KeeneticOS. Проверьте поддержку RCI',ROUTER_REJECTED:'KeeneticOS отклонила запрос',ROUTER_SIZE:'Ответ роутера слишком большой'});
 labels.state='Состояние HA';
 labels.session_admin='Проверка sudo без пароля';
 errors.SSH_SUDO_DENIED='Сервер не разрешил sudo -n id -u. Проверьте правила sudo для SSH-логина';
@@ -52,6 +54,11 @@ async function check(id,op,button,access){
     badge.className=r.state;badge.textContent=states[r.state]||'Неизвестный статус';
     const d=r.data||{};
     if(d.metrics?.state!==undefined)make(box,'p','Состояние · '+[d.metrics.state,d.metrics.unit].filter(Boolean).join(' '));
+    if(d.metrics&&['router','firmware','interfaces','clients','wifi','mesh','vpn'].includes(op)){
+      const m=d.metrics;
+      if(m.items)make(box,'small','Показано '+m.items.length+' из '+m.total);
+      for(const item of m.items||[m])make(box,'p',Object.entries(item).map(([k,v])=>k+' = '+v).join(' · '));
+    }
     if(d.sites)for(const s of d.sites){
       make(box,'p',s.host+' · '+(s.http?'HTTP '+s.http+' · TLS ещё '+(s.days??'—')+' дн.':'Нет ответа')+' · '+s.ms+' мс');
       const p=s.phases;
@@ -75,9 +82,9 @@ fetch('./v1/targets').then(r=>r.json()).then(list=>{
 }).catch(()=>{targets.textContent='Не удалось получить список узлов'});
 const queue=document.querySelector('#queue'), refresh=document.querySelector('#refresh');
 const stages={pending:'Ожидает решения',running:'Выполняется',applied:'Выполнено',failed:'Ошибка',unknown:'Проверьте результат вручную',expired:'Срок истёк',rejected:'Отклонено'};
-const kinds={admin:'Администрирование HA',replace:'Запись файла',rollback:'Откат файла',command:'Команда'};
+const kinds={router:'Команда Keenetic CLI',admin:'Администрирование HA',replace:'Запись файла',rollback:'Откат файла',command:'Команда'};
 async function decide(j,action,row){
-  if(action==='approve'&&!confirm('Выполнить «'+kinds[j.kind]+'» на '+j.id+'?\n'+j.detail+'\nЗаявка '+j.request))return;
+  if(action==='approve'&&!confirm('Выполнить «'+kinds[j.kind]+'» на '+j.id+'?\n'+j.detail+(j.kind==='router'?'\n'+j.text:'')+'\nЗаявка '+j.request))return;
   row.querySelectorAll('button').forEach(b=>b.disabled=true);
   try{
     const r=await fetch('./v1/requests/'+j.request+'/'+action,{method:'POST',headers:{'X-Gateway-Request':'1'}});
@@ -100,8 +107,8 @@ async function loadQueue(){
       make(row,'small',(j.source==='mcp'?'MCP':'Клиент')+' · '+(j.mode==='full'?'Без подтверждения':j.state==='pending'?'До '+new Date(j.expires).toLocaleTimeString():'По заявке')+' · '+j.request);
       if(j.error)make(row,'p',({STALE:'Настройки изменились. Создайте новую заявку.',HA_CALL_FAILED:'HA отклонил вызов или инструмент вернул ошибку.',VERIFY_MANUALLY:'Проверьте результат в HA перед повторной попыткой.'})[j.error]||j.error,'error');
       if(j.state==='pending'){
-        if(j.kind==='admin'){
-          make(row,'small','Параметры вызова · проверьте все значения перед подтверждением');
+        if(j.kind==='admin'||j.kind==='router'){
+          make(row,'small',j.kind==='router'?'Проверьте команду. Она может отключить сеть.':'Параметры вызова · проверьте все значения перед подтверждением');
           make(row,'pre',j.text,'preview').dir='ltr';
         }else if(j.kind!=='command'){
           for(const [key,title] of [['old','До'],['text','После']]){

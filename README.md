@@ -6,7 +6,7 @@ Ask your assistant how much disk space is left on your NAS, what the temperature
 
 We built HA AI Gateway to manage home infrastructure from a single conversation. The gateway stores connection credentials locally. Your MCP client does not need your SSH keys or device passwords. The assistant can discover available devices and invoke tools through [Home Assistant's native MCP server](https://www.home-assistant.io/integrations/mcp_server/). Results return to your MCP client. Desktop Commander is optional.
 
-**Version 0.11.0** · [Latest release](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Changelog](ai_gateway/CHANGELOG.md)
+**Version 0.12.0** · [Latest release](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Changelog](ai_gateway/CHANGELOG.md)
 
 ## Install without a ZIP file
 
@@ -34,6 +34,8 @@ You need Home Assistant OS on amd64 or aarch64, Home Assistant Core 2026.12 or l
 Start with “Show my HA AI Gateway devices and available checks. Do not change anything.” Then name the device and the check you want to run.
 
 ## Manage Home Assistant from MCP
+
+Version 0.12.0 adds direct KeeneticOS router support. Add a **Keenetic · RCI** device in the gateway to inspect router status, firmware, interfaces, clients, Wi-Fi, Mesh and VPN. Choose read-only checks, owner approval for each CLI command, or full CLI access with the configured account. See the [device guide](DEVICES.md) and [MCP examples](MCP.md).
 
 Version 0.11.0 exposes seven tools under `ha_ai_gateway__` for integrations, Marketplace or HACS, Supervisor apps, configuration files, automations, dashboards and system maintenance. Ask the assistant to call `help` on the relevant tool first. Clients with a cached tool list can use `ha_ai_gateway__ha_tools` and `ha_ai_gateway__ha_call` as described in the [MCP guide](MCP.md). External sign-in and provider consent can still require a browser.
 

@@ -11,6 +11,50 @@ import {makeHandler} from '../ai_gateway/server.mjs';
 import {devices} from '../ai_gateway/devices.mjs';
 
 const {chromium}=createRequire(import.meta.url)('playwright');
+
+test('Keenetic wizard keeps credentials private, defaults to read and supports all three modes',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'haig-keenetic-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const owner='b'.repeat(32),items=new Map();
+  const reg=devices({targets:[],approver_id:owner},items,dir,()=>{},()=>({online:true,master:true}));
+  const read=f=>readFileSync(new URL('../ai_gateway/'+f,import.meta.url),'utf8');
+  const [ui,script]=read('devices.html').split('<script>');
+  const html=read('index.html').replace('<!-- DEVICES -->',()=>ui).replace('<!-- DEVICES_SCRIPT -->',()=>'<script>'+script);
+  const srv=createServer(makeHandler(items,()=>assert.fail(),'ingress',()=>true,html,async(_,c,send)=>send(200,[]),reg));
+  await new Promise(ok=>srv.listen(0,'127.0.0.1',ok));t.after(()=>srv.close());
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});t.after(()=>browser.close());
+  const p=await browser.newPage({extraHTTPHeaders:{'x-remote-user-id':owner}});
+  p.setDefaultTimeout(5500);
+  const messages=[];p.on('dialog',d=>{messages.push(d.message());return d.accept()});
+  await p.goto('http://127.0.0.1:'+srv.address().port);
+  const field=k=>p.locator('#deviceForm [name='+k+']');
+  await p.locator('#addDevice').click();
+  await field('type').selectOption('keenetic');
+  assert.equal(await field('mode').inputValue(),'read');
+  assert.equal(await field('port').inputValue(),'443');
+  await field('auth').selectOption('http');
+  assert.equal(await field('port').inputValue(),'80');
+  for(const [k,v] of Object.entries({label:'Office',id:'office',host:'192.168.1.1',user:'observer',secret:'test only'}))
+    await field(k).fill(v);
+  const save=async()=>{await p.locator('#saveDevice').click();await p.locator('#deviceDialog').waitFor({state:'hidden'})};
+  await save();
+  assert.equal(items.get('office').mode,'read');
+  const card=p.locator('#devicesList .row').filter({hasText:'Office'});
+  for(const mode of ['approval','full']){
+    await card.getByText('Настроить',{exact:true}).click();
+    assert.equal(await field('secret').inputValue(),'');
+    await field('mode').selectOption(mode);
+    await save();
+    assert.equal(items.get('office').mode,mode);
+    assert.equal(items.get('office').router.secret,'test only');
+  }
+  assert.ok(messages.some(s=>s.includes('Keenetic CLI')));
+  await card.getByText('Настроить',{exact:true}).click();
+  await field('host').fill('192.168.1.2');
+  await p.locator('#saveDevice').click();
+  await p.locator('#deviceError').filter({hasText:/./}).waitFor();
+  assert.equal(items.get('office').router.host,'192.168.1.1');
+});
+
 test('the real Ingress picker filters by device and room, shows current states, and never grants power implicitly',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'haig-ui-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const device='a'.repeat(32),owner='b'.repeat(32),other='c'.repeat(32),loose='d'.repeat(32),items=new Map();

@@ -60,12 +60,13 @@ export function parseConfig(raw) {
 }
 // Only built-in diagnostics. Custom probes may return private data or have side effects.
 export function diagnostics(t) {
+  if(t.type==='keenetic')return t.actions;
   if(t.type==='native')return ['state'];
   return [...(t.ssh?.actions ?? []), ...(t.https ? ['https'] : [])];
 }
 export function catalog(items) {
   return Array.from(items.values(), ({id,actions,changes,label,type,mode,group}) => ({
-    id,actions,...(group?{group}:{}),...(changes?{changes}:{}),...(label?{label,type,mode}:{})
+    id,actions,...(type==='keenetic'&&changes?{cli:{kind:'router',name:'cli',text:'One KeeneticOS CLI line. Use request for approval or execute only with direct=true. Never repeat automatically.'}}:{}),...(group?{group}:{}),...(changes?{changes}:{}),...(label?{label,type,mode}:{})
   }));
 }
 const CATALOG_FILTERS=['name','type','room','id'];
@@ -209,7 +210,7 @@ export function gateway(items, audit, perform = run) {
     const log = {request:randomUUID(),at:new Date(started).toISOString(),source,
       id:t?.id ?? '?',action:t?.actions.includes(action) ? action : '?'};
     let data;
-    if (!t || !t.actions.includes(action)) log.state = 'denied';
+    if (!t || t.router&&source!=='mcp'&&source!=='ingress' || !t.actions.includes(action)) log.state = 'denied';
     else if (running.has(id) || running.size >= 4) log.state = 'busy';
     else {
       running.add(id);
@@ -218,7 +219,8 @@ export function gateway(items, audit, perform = run) {
         log.state = data.issues.length ? 'warning' : 'ok';
       } catch(e) {
         log.state = 'error';
-        const code = t.ssh && action!=='https' && action!=='pilot' ? sshFailure(e)
+        const code = t.router ? (/^ROUTER_[A-Z_]+$/.test(e.message)?e.message:'ROUTER_PROTOCOL')
+          : t.ssh && action!=='https' && action!=='pilot' ? sshFailure(e)
           : ['STALE_REPORT','PILOT_UNAVAILABLE','INVALID_REPORT'].includes(e.message)
           ? e.message : e.name === 'TimeoutError' ? 'TIMEOUT' : action === 'pilot' ? 'PILOT_ERROR' : 'HTTPS_ERROR';
         data = {issues:[code],...(e.code==='SSH_APPLICATION'?{exit:e.exit,output:e.output,truncated:e.truncated}:{})};

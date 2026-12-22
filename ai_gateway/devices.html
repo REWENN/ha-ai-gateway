@@ -81,7 +81,7 @@
 </div>
 <label data-show="protocol">Подключение<select name="type">
 <option value="ssh">Сервер Linux / NAS · SSH</option><option value="https">Сайт · HTTPS</option>
-<option value="api">Роутер / API · HTTPS GET</option><option value="native">Объект Home Assistant</option>
+<option value="keenetic">Роутер Keenetic · RCI</option><option value="api">API · HTTPS GET</option><option value="native">Объект Home Assistant</option>
 <option value="ha_device">Устройство HA · выбор сущностей</option></select></label>
 <div data-show="net" class="cols">
 <label>Домен или IP-адрес<input name="host" required placeholder="nas.example.org" maxlength="253"></label>
@@ -107,6 +107,7 @@
 <small>«Выбрать все» и «Снять выбор» действуют на все страницы результатов поиска. Без поиска они действуют на весь список. Выбор и команды вне результатов не меняются.</small>
 <small>Команды отмечаются отдельно. В режиме «Только чтение» они не выполняются. Новые сущности автоматически не добавляются.</small>
 <small>Состояния показаны на момент загрузки. Чтобы их обновить, нажмите «Обновить список».</small></fieldset>
+<div data-show="keenetic"><small>Прямой вход в KeeneticOS без интеграции роутера в HA. Укажите адрес веб-конфигуратора без пути и схему подключения. Доступны проверки системы, версии, интерфейсов, Wi-Fi, VPN, клиентов и Mesh.</small><small id="routerHint"></small></div>
 <label data-show="api">Путь проверки GET<input name="path" required placeholder="/health" maxlength="201"><small>Только адрес для чтения. Проверяются код ответа и TLS. Перенаправления отключены, тело не передаётся.</small></label>
 <div class="cols">
 <label data-show="auth">Авторизация<select name="auth"></select></label>
@@ -168,8 +169,8 @@
 (()=>{
 const $=id=>document.getElementById(id),dialog=$('deviceDialog'),form=$('deviceForm'),el=k=>form.elements.namedItem(k);
 const modes={read:'Только чтение',approval:'С подтверждением',full:'Без подтверждения',shell:'Полный доступ · SSH'};
-const protocols={native:'HA',ha_device:'Устройство HA',ssh:'SSH',api:'API',https:'HTTPS',pilot:'Пилот'};
-const msg={RESTORE_KEY:'Для восстановления нужен SSH-ключ и сохранённый ключ хоста.',SOURCE_DDNS_CONFIG:'Проверьте исходящее DDNS-имя, порт помощника и единый вход с ключом шлюза.',INVALID_SELECTION:'Выберите хотя бы одну поддерживаемую сущность.',GROUP_SAVE_BUSY:'Дождитесь сохранения, запущенного в другой вкладке.',GROUP_SAVE_EXPIRED:'Проверка выбора прервалась. Сохраните заново.',GROUP_SAVE_INCOMPLETE:'Список проверен не полностью. Карточка не изменена.',GROUP_SAVE_SIZE:'Выбор превышает безопасный размер сохранения. Сузьте выбор.',PAYLOAD_TOO_LARGE:'Запрос слишком большой. Карточка не изменена.',REGISTRY_CHANGED:'Реестр или права HA изменились. Обновите список сущностей.',REGISTRY_UNAVAILABLE:'Не удалось получить реестр HA. Проверьте связь с интеграцией.',MASTER_OFF:'Включите общий переключатель в интеграции и дождитесь связи с HA.',SESSION_ENDED:'Этот SSH-сеанс уже истёк, отключён или изменился. Доступ не возобновлён.',CONFIRM_MANUAL:'Подтвердите отключение только вручную.',INVALID_DURATION:'Выберите допустимый срок.',DENIED:'Сеанс недоступен. Обновите страницу и проверьте права.',HOST_KEY:'Проверьте публичный ключ хоста SSH.',DUPLICATE:'Такой ID или объект уже есть.',LOCKED:'Настроено в файле.',NEW_ID_REQUIRED:'Для другого типа доступа или сервера создайте отдельную запись.',CREDENTIAL:'Введите токен или пароль для этого адреса.',NO_OPERATIONS:'Укажите хотя бы одну разрешённую операцию.',STALE:'Настройки уже изменились. Закройте окно и обновите страницу.',SAVE_FAILED:'Не удалось сохранить данные или создать ключи.',RESERVED:'Идентификатор занят системой.'};
+const protocols={keenetic:'Keenetic · RCI',native:'HA',ha_device:'Устройство HA',ssh:'SSH',api:'API',https:'HTTPS',pilot:'Пилот'};
+const msg={ROUTER_LOCAL:'Для HTTP укажите частный IPv4 из локальной сети. Для домена выберите HTTPS.',RESTORE_KEY:'Для восстановления нужен SSH-ключ и сохранённый ключ хоста.',SOURCE_DDNS_CONFIG:'Проверьте исходящее DDNS-имя, порт помощника и единый вход с ключом шлюза.',INVALID_SELECTION:'Выберите хотя бы одну поддерживаемую сущность.',GROUP_SAVE_BUSY:'Дождитесь сохранения, запущенного в другой вкладке.',GROUP_SAVE_EXPIRED:'Проверка выбора прервалась. Сохраните заново.',GROUP_SAVE_INCOMPLETE:'Список проверен не полностью. Карточка не изменена.',GROUP_SAVE_SIZE:'Выбор превышает безопасный размер сохранения. Сузьте выбор.',PAYLOAD_TOO_LARGE:'Запрос слишком большой. Карточка не изменена.',REGISTRY_CHANGED:'Реестр или права HA изменились. Обновите список сущностей.',REGISTRY_UNAVAILABLE:'Не удалось получить реестр HA. Проверьте связь с интеграцией.',MASTER_OFF:'Включите общий переключатель в интеграции и дождитесь связи с HA.',SESSION_ENDED:'Этот SSH-сеанс уже истёк, отключён или изменился. Доступ не возобновлён.',CONFIRM_MANUAL:'Подтвердите отключение только вручную.',INVALID_DURATION:'Выберите допустимый срок.',DENIED:'Сеанс недоступен. Обновите страницу и проверьте права.',HOST_KEY:'Проверьте публичный ключ хоста SSH.',DUPLICATE:'Такой ID или объект уже есть.',LOCKED:'Настроено в файле.',NEW_ID_REQUIRED:'Для другого типа доступа или сервера создайте отдельную запись.',CREDENTIAL:'Введите токен или пароль для этого адреса.',NO_OPERATIONS:'Укажите хотя бы одну разрешённую операцию.',STALE:'Настройки уже изменились. Закройте окно и обновите страницу.',SAVE_FAILED:'Не удалось сохранить данные или создать ключи.',RESERVED:'Идентификатор занят системой.'};
 let db,editing,home=false,legacy=false;
 const split=value=>value.trim().split(/[,\s]+/).filter(Boolean);
 const named=(root,k)=>Array.from($(root).querySelectorAll('input:checked')).filter(i=>i.name===k).map(i=>i.value);
@@ -363,17 +364,19 @@ $('refreshRegistry').onclick=()=>loadDevices(registryReady?rd.value:registryDraf
   registryReady?[...selection.values()]:registryDraft.members);
 const formatDeadline=expires=>new Date(expires).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'});
 function renderFields(){
-  const type=el('type').value,ssh=type==='ssh',api=type==='api',native=type==='native',edit=!legacy&&!home;
+  const type=el('type').value,ssh=type==='ssh',api=type==='api',router=type==='keenetic',native=type==='native',edit=!legacy&&!home;
   const auth=el('auth').value;
   const sensor=/^(binary_)?sensor\./.test(el('entity').value.trim());
-  show('common',!home);show('protocol',!home);show('net',edit&&!native&&type!=='ha_device');show('port',edit&&(ssh||api));show('auth',edit&&(ssh||api));
+  show('common',!home);show('protocol',!home);show('net',edit&&!native&&type!=='ha_device');show('port',edit&&(ssh||api||router));show('auth',edit&&(ssh||api||router));
+  show('keenetic',edit&&router);
+  $('routerHint').textContent=auth==='http'?'HTTP не шифрует команды, данные и cookie. Используйте только в доверенной локальной сети.':'Для HTTPS нужен доверенный сертификат на указанный адрес.';
   show('api',edit&&api);show('native',edit&&native);
   const password=ssh&&auth==='password';
   $('installKeys').hidden=password;
   show('generate',edit&&ssh&&auth!=='existing');show('existing',edit&&ssh&&auth==='existing');
-  show('secret',edit&&(password||api&&auth!=='none'));
-  el('secret').required=!el('secret').disabled&&!(editing?.hasSecret&&editing.auth===auth); show('user',edit&&(ssh||api&&auth==='basic'));
-  $('secretTitle').textContent=password||auth==='basic'?'Пароль':'Токен Bearer';
+  show('secret',edit&&(password||router||api&&auth!=='none'));
+  el('secret').required=!el('secret').disabled&&!(editing?.hasSecret&&editing.auth===auth); show('user',edit&&(ssh||router||api&&auth==='basic'));
+  $('secretTitle').textContent=password||router||auth==='basic'?'Пароль':'Токен Bearer';
   $('secretHint').textContent=(editing?.hasSecret&&editing.auth===auth?'Оставьте пустым для сохранения. При смене адреса, логина или ключа сервера введите заново. ':'')+'Сохраняется без шифрования в закрытых данных приложения и может попасть в резервную копию.';
   show('accounts',!home&&ssh);
   const split=el('separate').checked;
@@ -399,7 +402,7 @@ function renderFields(){
   const ro=!home&&(legacy?!editing.mayChange:(api||type==='https'||native&&sensor));
   const opts=el('mode').options;
   opts[1].disabled=ro;opts[2].disabled=ro;
-  opts[2].textContent=home?'Полный доступ · администрирование HA':'Без подтверждения';
+  opts[2].textContent=home?'Полный доступ · администрирование HA':router?'Полный доступ · Keenetic CLI':'Без подтверждения';
   opts[3].hidden=opts[3].disabled=home||!ssh||!editing?.published||(changed&&!editing?.access);
   if(ro&&el('mode').value!=='shell')el('mode').value='read';
   const session=el('mode').value==='shell',byPassword=el('shellAuth').value==='password';
@@ -441,6 +444,7 @@ function renderFields(){
     return;
   }
   $('modeHint').textContent=
+    router?(el('mode').value==='read'?'Только проверки. Команды CLI запрещены.':el('mode').value==='approval'?'Перед каждой командой Keenetic CLI вы увидите её текст в заявке.':'Любые команды CLI в пределах прав логина без подтверждения при включённом общем доступе. Изменение сети может прервать связь с HA. Режим сохраняется до отключения.'):
     !editing&&ssh?'Сначала сохраните сервер. По умолчанию для всех режимов используется одна учётная запись. Полный сеанс включается отдельно.':
     editing?.access?'Сохранение завершит активный сеанс SSH. Выберите права, которые останутся после отключения.':
     ro?'Для изменения прав сохраните подключение и откройте его настройки. Доступны только поддерживаемые действия.':
@@ -451,7 +455,7 @@ function protocol(){
   const type=el('type').value,ssh=type==='ssh';
   el('port').value=ssh?22:443;
   el('auth').replaceChildren();
-  for(const [id,title] of (ssh?[['generated','Новые SSH-ключи'],['existing','Готовые SSH-ключи'],['password','Логин и пароль']]:[['none','Без авторизации'],['bearer','Bearer'],['basic','Логин и пароль']]))el('auth').add(new Option(title,id));
+  for(const [id,title] of (type==='keenetic'?[['https','HTTPS · KeeneticOS'],['http','HTTP · только локальный IPv4']]:ssh?[['generated','Новые SSH-ключи'],['existing','Готовые SSH-ключи'],['password','Логин и пароль']]:[['none','Без авторизации'],['bearer','Bearer'],['basic','Логин и пароль']]))el('auth').add(new Option(title,id));
   el('secret').value='';el('mode').value='read';
 }
 function open(d,isHome=false){
@@ -560,7 +564,8 @@ form.onsubmit=e=>{
     if(auth==='key'&&user!==editing.shellUser&&!confirm('Использовать отдельный ключ для '+user+'@'+editing.host+'? Проверьте, кому доступен этот ключ на сервере.'))return;
     return save({op:'unlock',restoreSSH,id:editing.id,user,auth,secret:auth==='password'?el('shellPassword').value:undefined,confirmUser:user,confirm:el('agree').checked,minutes:Number(v('minutes'))});
   }
-  if(mode==='full'&&editing?.mode!=='full'&&!confirm(home?'Разрешить установку кода, запись конфигурации и управление всем HA без заявок при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
+  if(type==='keenetic'&&v('auth')==='http'&&editing?.auth!=='http'&&!confirm('Подключаться по HTTP без шифрования в доверенной локальной сети?'))return;
+  if(mode==='full'&&editing?.mode!=='full'&&!confirm(type==='keenetic'?'Разрешить произвольные команды Keenetic CLI без заявок до отключения режима? Команды могут изменить доступ в интернет и VPN.':home?'Разрешить установку кода, запись конфигурации и управление всем HA без заявок при включённом общем доступе?':'Разрешить операции без заявок при включённом общем доступе?'))return;
   if(home&&mode==='approval'&&editing.mode!==mode&&!confirm('Разрешить заявки на администрирование всего HA? Изменение режима аннулирует ожидающие заявки HA.'))return;
   if(home)return save({op:'home',mode});
   const data={id:v('id'),label:v('label'),mode,op:editing?'edit':'add',published:el('published').checked};
@@ -590,7 +595,8 @@ form.onsubmit=e=>{
       if(el('off').checked)data.commands.push('turn_off');
     }
   }else data.host=v('host');
-  if(type==='api'||type==='ssh')Object.assign(data,{auth:v('auth'),port:Number(v('port')),user:v('user')});
+  if(type==='keenetic')data.secret=el('secret').value;
+  if(type==='api'||type==='ssh'||type==='keenetic')Object.assign(data,{auth:v('auth'),port:Number(v('port')),user:v('user')});
   if(type==='api')Object.assign(data,{path:v('path'),secret:el('secret').value});
   if(type==='ssh'&&data.auth==='password')data.secret=el('secret').value;
   if(type==='ssh'&&editing&&data.auth!==editing.auth){
@@ -788,7 +794,7 @@ function paint(saved){
   function card(d,subtitle,isHome=false){
     const row=make(list,'div','','row'),top=make(row,'div','','rowhead'),title=make(top,'div','','title');
     make(title,'strong',d.label);make(title,'small',subtitle);
-    const caption=isHome&&d.mode==='full'?'Администрирование HA':modes[d.mode];
+    const caption=isHome&&d.mode==='full'?'Администрирование HA':d.type==='keenetic'&&d.mode==='full'?'Полный доступ · CLI':modes[d.mode];
     make(top,'span',d.access?modes.shell:caption+(d.mode==='full'&&!db.bridge.master?' · не активен':''),'pill '+(d.access?'shell':d.mode));
     const buttons=make(row,'div','','actions');
     const edit=make(buttons,'button','Настроить','small');edit.onclick=()=>open(d,isHome);
@@ -932,7 +938,10 @@ form.onchange=e=>{
     if(el('type').value==='ha_device'){if(['read','approval','full'].includes(mode))el('mode').value=mode;loadDevices()}
   }
   if(e.target===el('mode')&&el('type').value==='ha_device')drawMembers();
-  if(e.target===el('auth'))el('secret').value='';
+  if(e.target===el('auth')){
+    el('secret').value='';
+    if(el('type').value==='keenetic')el('port').value=el('auth').value==='http'?80:443;
+  }
   if(e.target===el('shellAuth')||e.target===el('mode'))el('shellPassword').value='';
   if(e.target===el('shellAuth')||e.target===el('mode')||e.target===el('minutes'))el('agree').checked=false;
   if(e.target===el('minutes')||e.target===el('mode'))el('confirmManual').checked=false;

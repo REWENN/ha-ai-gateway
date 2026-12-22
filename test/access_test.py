@@ -63,6 +63,22 @@ class AccessTest(unittest.IsolatedAsyncioTestCase):
         self.api = gw.GatewayAPI(self.hass, None, self.entry, "test-key")
 
 
+    async def test_router_commands_use_existing_mcp_policy(self):
+        args = {"target": "edge", "name": "cli", "kind": "router", "text": "show version"}
+        for cls, path in [(gw.RequestTool, "/requests"), (gw.ExecuteTool, "/requests/execute")]:
+            tool = cls(None, self.entry, "test-key")
+            self.assertEqual(tool.request(args), ("POST", path, {"id": "edge", "kind": "router",
+                                                                  "name": "cli", "text": "show version"}))
+            with self.assertRaises(ValueError):
+                tool.request({**args, "name": "post"})
+            with self.assertRaises(ValueError):
+                tool.request({**args, "url": "/rci"})
+        result = await tool.async_call(self.hass, NS(tool_args=args), self.ctx)
+        self.assertEqual(result.data["error"], "full_access_disabled")
+        check = gw.CheckTool(None, self.entry, None)
+        for op in ("router", "firmware", "interfaces", "wifi", "mesh", "clients", "vpn"):
+            self.assertEqual(check.request({"target": "edge", "action": op})[1], "/check/edge/" + op)
+
     async def test_management_discovery_and_authority(self):
         names = {t.name: t for t in self.api.tools}
         tools = [names["ha_ai_gateway__" + name] for name in gw.management.GROUPS]

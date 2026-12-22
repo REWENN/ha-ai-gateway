@@ -104,7 +104,7 @@ class PairTest(unittest.TestCase):
 
     def test_clean_install_and_restart(self):
         self.assertEqual(self.request("/", owner="")[0], 403)
-        self.assertIn(b"0.11.0", self.request("/")[1])
+        self.assertIn(b"0.12.0", self.request("/")[1])
         code = json.loads(self.request("/v1/enroll")[1])["code"]
         port = self.ports()["pair"]
         with self.assertRaises(ValueError):

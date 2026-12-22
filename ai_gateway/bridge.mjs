@@ -1,7 +1,7 @@
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 
 const FEATURE='ha-device-registry-v1';
-const HELLO={major:1,version:'0.11.0',features:[FEATURE]};
+const HELLO={major:1,version:'0.12.0',features:[FEATURE]};
 function negotiate(value){
   if(value===undefined)return {state:'legacy',features:[]};
   const version=typeof value?.version==='string' && /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/.test(value.version)?value.version:undefined;

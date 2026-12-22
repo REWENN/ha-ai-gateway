@@ -42,7 +42,7 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
   const view=({digest,revision,...rest})=>rest;
   function state(j,value,error){
     j.state=value;
-    if(j.kind==='admin' && !['pending','running'].includes(value))delete j.text;
+    if(['admin','router'].includes(j.kind) && !['pending','running'].includes(value))delete j.text;
     if(error) j.error=error;
     log({at:new Date(now()).toISOString(),request:j.request,source:j.source,mode:j.mode,id:j.id,kind:j.kind,name:j.name,state:value,error});
     return view(j);
@@ -64,6 +64,20 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
     if(!body || typeof body!=='object') failure(400,'INVALID');
     const {id,kind,name,text}=body;
     const t=items.get(id);
+    if(t?.router){
+      if(!owner||source!=='mcp'||!changeIds.includes(id)||kind!=='router'||name!=='cli'||
+          t.mode==='read'||direct&&t.mode!=='full')failure(403,'DENIED');
+      if(Object.keys(body).some(k=>!['id','kind','name','text'].includes(k))||
+          !validText(text)||/[\n\t]/.test(text)||!text.trim())failure(400,'INVALID');
+      if(busy.has(id)||jobs.size>=64)failure(429,'BUSY');
+      const j={request:randomUUID(),id,kind,name,text,source,mode:direct?'full':'approval',
+        detail:'Keenetic CLI · '+t.label+' · '+t.router.user+'@'+t.router.host+':'+t.router.port,
+        revision:t.revision,expires:new Date(now()+600000).toISOString()};
+      jobs.set(j.request,j);
+      if(!direct)return state(j,'pending');
+      busy.add(id);
+      try{return await execute(j)}finally{busy.delete(id)}
+    }
     const group=kind==='command'?'commands':'files';
     if(!owner || (source==='mcp' && !changeIds.includes(id)) || (source==='agent' && t?.managed) ||
       (kind!=='read' && t?.mode==='read') || (direct && t?.mode && t.mode!=='full') ||
@@ -169,9 +183,13 @@ export function changes(items,owner,invoke,log,now=Date.now,changeIds=[],fullKey
       return state(j,'failed','STALE');
     state(j,'running');
     try{
+      if(j.kind==='router'&&(!t.router||!changeIds.includes(j.id)))return state(j,'failed','STALE');
       const answer=await invoke(items.get(j.id),{phase:'execute',digest:j.digest,
-        kind:j.kind,name:j.name,text:j.kind==='replace'?j.text:undefined,direct:j.mode==='full'});
-      if(answer?.applied===true)return state(j,'applied');
+        kind:j.kind,name:j.name,text:['replace','router'].includes(j.kind)?j.text:undefined,direct:j.mode==='full'});
+      if(answer?.applied===true){
+        if(j.kind==='router'&&answer.result)j.result=answer.result;
+        return state(j,'applied');
+      }
       if(answer?.error==='SSH_DDNS_PROTOCOL')return state(j,'unknown','VERIFY_MANUALLY');
       if(knownErrors.includes(answer?.error))return state(j,'failed',answer.error);
     }catch(e){

@@ -1,6 +1,7 @@
 import {configuration as sourceConfig,manager as sourceManager} from './source-ddns.mjs';
 import {expandGroup,memberId,normalizedGroup,registryId,roomLabel,VERIFIED_GROUP_METADATA} from './ha-device.mjs';
 import {validPassword} from './ssh.mjs';
+import {routerChecks,localIPv4} from './keenetic.mjs';
 import {sessions} from './session.mjs';
 import {execFileSync} from 'node:child_process';
 import {randomUUID,createHash} from 'node:crypto';
@@ -65,6 +66,16 @@ function toTarget(d,root,owner){
     if(/^(binary_)?sensor\./.test(d.entity))requireValue(!commands.length && mode==='read');
     requireValue(mode==='read'||commands.length);
     return {...info,entity:d.entity,actions,changes:commands.length?{files,commands}:undefined};
+  }
+  if(type==='keenetic'){
+    requireValue(['https','http'].includes(d.auth) && Number.isInteger(d.port) && d.port>0 && d.port<=65535);
+    requireValue(typeof d.host==='string' && d.host.length<=253 &&
+      d.host.split('.').every(p=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(p)));
+    requireValue(d.auth!=='http'||localIPv4(d.host),'ROUTER_LOCAL');
+    requireValue(typeof d.user==='string' && /^[a-zA-Z0-9_.@-]{1,100}$/.test(d.user) && validPassword(d.secret),'CREDENTIAL');
+    requireValue(!files.length&&!commands.length&&actions.length===routerChecks.length&&actions.every(a=>routerChecks.includes(a)));
+    const router={host:d.host,port:d.port,auth:d.auth,user:d.user,secret:d.secret};
+    return {...info,router,actions,changes:mode==='read'?undefined:{files:[],commands:['cli']}};
   }
   requireValue(['ssh','https','api'].includes(type));
   if(type==='ssh'){
@@ -154,6 +165,11 @@ function normalize(input,old,metadataByMember){
     if(old?.auth==='generated' && d.auth==='generated')requireValue(same,'NEW_ID_REQUIRED');
     d.keyId=same?old.keyId:randomUUID();
     if(d.auth==='password')d.secret=input.secret || (same?old.secret:undefined);
+  }
+  if(d.type==='keenetic'){
+    const same=old?.type==='keenetic' && ['host','port','auth','user'].every(k=>d[k]===old[k]);
+    d.secret=input.secret || (same?old.secret:undefined);
+    d.actions=[...routerChecks];
   }
   if(d.type==='api' && d.auth!=='none'){
     const same=old && ['host','port','auth','user','path'].every(k=>d[k]===old[k]);
