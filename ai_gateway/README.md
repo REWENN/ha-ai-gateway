@@ -1,5 +1,17 @@
 # HA AI Gateway
 
+Use Home Assistant’s MCP server to check devices, SSH servers, websites and Keenetic routers. Review proposed changes in the dashboard before they run.
+
+1. Install the matching custom integration and restart Home Assistant Core.
+2. Start this app, open its web UI and select **Generate code**. Enter the code in [integration setup](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_ai_gateway) within five minutes and select your MCP user.
+3. Add a temperature sensor in **Read only** mode, test the connection and select the HA AI Gateway tool set in HA’s MCP settings.
+
+The language selector offers English and Russian. Keep full access off until you have reviewed each device’s permissions. Full access can allow software installation, configuration changes or arbitrary router commands. A full SSH session is a separate permission.
+
+[English guide](https://github.com/REWENN/ha-ai-gateway/blob/main/GUIDE.md) · [Screenshots](https://github.com/REWENN/ha-ai-gateway#screenshots)
+
+## Русский
+
 Проверяйте домашние серверы, сайты и устройства из чата с ИИ-ассистентом. Шлюз связывает ваш MCP-клиент с Home Assistant. Вы выбираете доступные устройства и решаете, какие изменения можно выполнить.
 
 ## Что умеет приложение

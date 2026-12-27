@@ -8,6 +8,22 @@ We built HA AI Gateway to manage home infrastructure from a single conversation.
 
 **Version 0.12.0** · [Latest release](https://github.com/REWENN/ha-ai-gateway/releases/latest) · [Changelog](ai_gateway/CHANGELOG.md)
 
+[English setup guide](GUIDE.md) · [Инструкция на русском](INSTALL.md) · [Screenshots](#screenshots)
+
+**English and Russian** are built in. Use the language selector in the pairing screen or device dashboard. The dashboard remembers your choice in the browser.
+
+## Screenshots
+
+Review a proposed dashboard change before it runs. All screenshots use fictional devices and example data.
+
+![Home Assistant approval request for a Garden dashboard](docs/images/approval.png)
+
+| Devices and permissions | Keenetic router settings |
+| --- | --- |
+| [![Device dashboard](docs/images/devices.png)](docs/images/devices.png) | [![Keenetic router settings](docs/images/router.png)](docs/images/router.png) |
+
+[Pairing screen](docs/images/pairing.png) · [Панель на русском](docs/images/devices-ru.png)
+
 ## Install without a ZIP file
 
 You need Home Assistant OS on amd64 or aarch64, Home Assistant Core 2026.12 or later, and administrator access. Install matching versions of both components.
@@ -17,7 +33,7 @@ You need Home Assistant OS on amd64 or aarch64, Home Assistant Core 2026.12 or l
 3. **Pair the components.** Copy the one-time code from the app and [open the integration setup](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_ai_gateway). Enter the code within five minutes and select the MCP user.
 4. **Verify the connection.** Add a Home Assistant entity such as a temperature sensor in the dashboard. Keep it in read-only mode. Select the **HA AI Gateway** tool set for the main MCP URL and connect your client with the same user account.
 
-[Step-by-step installation](INSTALL.md) · [Device setup and permissions](DEVICES.md) · [Connect a chat client](MCP.md)
+[Installation and pairing](GUIDE.md#install-and-pair) · [Device permissions](GUIDE.md#choose-permissions) · [Connect a chat client](GUIDE.md#connect-an-mcp-client) · [Русская документация](INSTALL.md)
 
 [Dynamic DNS for the Home Assistant outbound SSH address](remote/SOURCE_DDNS.md) helps the gateway confirm a new home IP address with your VPS. The wizard in the device card guides you through the process and tests connectivity without making changes. It leaves the firewall and fallback access intact. If the app and integration support different features, the dashboard shows which component needs an update.
 
@@ -87,6 +103,8 @@ node ai_gateway/gateway.mjs targets.example.json website https
 After the configuration file, pass a target ID and one operation from the catalog. Local CLI exit codes are 0 for success, 1 for a warning, 2 for an error, 3 for denied access and 4 for a busy target. SSH requires OpenSSH and a prepared `/config` directory. The example configuration uses a fictional SSH server.
 
 ## Tests
+
+To regenerate the screenshots with demo data, set `HAIG_SCREENSHOTS=1` and run `node --test test/language.ui.mjs` with Playwright and Chromium installed. The test serves the app templates on loopback.
 
 For an end-to-end pairing test, install Python's `cryptography` package and Node.js 24, then run `python -B test/pair_test.py`. The test uses temporary certificates and loopback connections.
 

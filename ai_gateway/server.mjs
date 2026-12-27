@@ -1,3 +1,4 @@
+import {pages,language,panelPath} from './language.mjs';
 import {startManaged} from './setup.mjs';
 import { changes,remote } from './changes.mjs';
 import {keeneticClient} from './keenetic.mjs';
@@ -10,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { parseConfig, catalog, catalogPage, CATALOG_PAGE_MAX, gateway, run, diagnostics } from './gateway.mjs';
 
 export function makeHandler(items, execute, source, allowed, page, requests,registry,link) {
+  const localized=page?pages(page):null;
   return async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -25,9 +27,9 @@ export function makeHandler(items, execute, source, allowed, page, requests,regi
     if(registry && source==='mcp' && req.url==='/v1/home' && req.method==='GET')return send(200,{mode:registry.home,revision:registry.homeRevision});
     if(link && source==='mcp' && req.url==='/v1/bridge')return link.handler(req,send);
     if (requests && req.url.startsWith('/v1/requests'))return requests(req,source,send);
-    if (page && req.method==='GET' && req.url==='/') {
+    if (page && req.method==='GET' && panelPath(req.url)) {
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
-      return res.end(page);
+      return res.end(localized[language(req)]);
     }
     const restricted=source==='ingress' && registry && !registry.owns(req);
     const capabilities=rows=>{

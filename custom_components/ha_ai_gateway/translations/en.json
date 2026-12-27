@@ -10,7 +10,7 @@
       },
       "confirm": {
         "title": "Enable direct actions?",
-        "description": "All MCP clients of the linked user can perform actions as configured per device. Direct mode allows named operations. Arbitrary SSH commands require a separate session. Home Assistant administration covers all devices and automations."
+        "description": "These permissions apply to every MCP client linked to the administrator. Direct access can allow named operations, arbitrary Keenetic CLI commands or HA administration, including software installation and Core restarts. SSH commands require a separate full session."
       }
     },
     "error": {

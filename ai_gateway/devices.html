@@ -21,6 +21,11 @@
 #devices details{margin-top:12px}
 #devices summary{cursor:pointer;color:var(--aqua);font-size:14px}
 #devices .note{margin-top:9px;font-size:14px}
+#devices #savedFilter{margin-top:16px}
+#devices small+small,#devices details>small{display:block;margin-top:6px}
+#devices #routerHint{display:block;margin-top:6px;color:#d1e2eb}
+#devices dialog small{line-height:1.45}
+#devices .cols>label{min-width:0}
 #devices .registry-entity{overflow-wrap:anywhere}
 #devices .registry-state{display:block;margin-left:25px}
 #devices dialog{color:#edf4f9;background:#15232d;width:min(620px,96%);border:1px solid #435e70;border-radius:18px;padding:0;max-height:92dvh}
@@ -362,7 +367,7 @@ $('allEntities').onclick=()=>selectFiltered(true);
 $('noEntities').onclick=()=>selectFiltered(false);
 $('refreshRegistry').onclick=()=>loadDevices(registryReady?rd.value:registryDraft.device,
   registryReady?[...selection.values()]:registryDraft.members);
-const formatDeadline=expires=>new Date(expires).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'});
+const formatDeadline=expires=>new Date(expires).toLocaleString(document.documentElement.lang,{dateStyle:'short',timeStyle:'short'});
 function renderFields(){
   const type=el('type').value,ssh=type==='ssh',api=type==='api',router=type==='keenetic',native=type==='native',edit=!legacy&&!home;
   const auth=el('auth').value;
@@ -622,7 +627,7 @@ function journal(events){
   for(const entry of events){
     const row=make(area,'details','');
     const result=({started:'Запуск',ok:'Успешно',failed:'Ошибка',unknown:'Результат неизвестен'})[entry.state];
-    make(row,'summary',[new Date(entry.at).toLocaleString(),entry.user+' @ '+entry.id,result,entry.exit??entry.error].filter(x=>x!=null).join(' · '));
+    make(row,'summary',[new Date(entry.at).toLocaleString(document.documentElement.lang),entry.user+' @ '+entry.id,result,entry.exit??entry.error].filter(x=>x!=null).join(' · '));
     make(row,'pre',entry.command);make(row,'small',entry.request);
   }
 }
@@ -644,8 +649,8 @@ const sourceLabels={verified:'Совпадает',mismatch:'Не совпада�
 function showSource(note,x){
   note.textContent=x?[sourceLabels[x.error||x.state]||'Проверка недоступна',x.observed&&'VPS видит: '+x.observed,
     x.resolved&&'DNS: '+x.resolved,typeof x.active==='boolean'&&(x.active?'Адрес уже активен':'Адрес ещё не активен'),
-    x.pendingUntil&&'Кандидат до '+new Date(x.pendingUntil*1000).toLocaleTimeString(),
-    x.at&&'Проверено '+new Date(x.at).toLocaleTimeString()].filter(Boolean).join(' · '):'Проверка ещё не выполнялась';
+    x.pendingUntil&&'Кандидат до '+new Date(x.pendingUntil*1000).toLocaleTimeString(document.documentElement.lang),
+    x.at&&'Проверено '+new Date(x.at).toLocaleTimeString(document.documentElement.lang)].filter(Boolean).join(' · '):'Проверка ещё не выполнялась';
 }
 async function sourceAction(d,op,sourceDdns){
   const res=await fetch('./v1/devices',{method:'POST',headers:{'X-Gateway-Request':'1','Content-Type':'application/json'},

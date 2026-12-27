@@ -39,7 +39,7 @@ test('owner changes active SSH expiry in place, confirms manual mode, and can st
   const server=createServer(handler);
   server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close());
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});t.after(()=>browser.close());
-  const context=await browser.newContext({extraHTTPHeaders:{'x-remote-user-id':owner}});
+  const context=await browser.newContext({locale:'ru-RU',extraHTTPHeaders:{'x-remote-user-id':owner}});
   const a=await context.newPage(),b=await context.newPage(),errors=[],counts={a:0,b:0},writes=[];
   for(const [name,tab] of [['a',a],['b',b]]){
     tab.on('pageerror',err=>errors.push(String(err)));

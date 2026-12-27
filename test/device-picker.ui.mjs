@@ -22,7 +22,7 @@ test('Keenetic wizard keeps credentials private, defaults to read and supports a
   const srv=createServer(makeHandler(items,()=>assert.fail(),'ingress',()=>true,html,async(_,c,send)=>send(200,[]),reg));
   await new Promise(ok=>srv.listen(0,'127.0.0.1',ok));t.after(()=>srv.close());
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});t.after(()=>browser.close());
-  const p=await browser.newPage({extraHTTPHeaders:{'x-remote-user-id':owner}});
+  const p=await browser.newPage({locale:'ru-RU',extraHTTPHeaders:{'x-remote-user-id':owner}});
   p.setDefaultTimeout(5500);
   const messages=[];p.on('dialog',d=>{messages.push(d.message());return d.accept()});
   await p.goto('http://127.0.0.1:'+srv.address().port);
@@ -76,7 +76,7 @@ test('the real Ingress picker filters by device and room, shows current states, 
     async(_req,_channel,send)=>send(200,[]),reg));
   await new Promise(ok=>srv.listen(0,'127.0.0.1',ok));t.after(()=>srv.close());
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});t.after(()=>browser.close());
-  const uiPage=await browser.newPage({extraHTTPHeaders:{'x-remote-user-id':owner}});
+  const uiPage=await browser.newPage({locale:'ru-RU',extraHTTPHeaders:{'x-remote-user-id':owner}});
   uiPage.setDefaultTimeout(7500);const errors=[];uiPage.on('pageerror',e=>errors.push(String(e)));
   uiPage.on('dialog',d=>d.accept());
   await uiPage.goto('http://127.0.0.1:'+srv.address().port);
@@ -204,7 +204,7 @@ test('large picker applies both bulk actions to every filtered page without chan
     async(_req,_channel,send)=>send(200,[]),reg));
   await new Promise(ok=>srv.listen(0,'127.0.0.1',ok));t.after(()=>srv.close());
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});t.after(()=>browser.close());
-  const p=await browser.newPage({extraHTTPHeaders:{'x-remote-user-id':owner}});
+  const p=await browser.newPage({locale:'ru-RU',extraHTTPHeaders:{'x-remote-user-id':owner}});
   p.setDefaultTimeout(15000);const errors=[];p.on('pageerror',err=>errors.push(String(err)));
   p.on('dialog',d=>d.accept());
   await p.goto('http://127.0.0.1:'+srv.address().port);

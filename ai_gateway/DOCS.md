@@ -1,5 +1,19 @@
 # HA AI Gateway · 0.12.0
 
+Use Home Assistant’s MCP server to check devices, SSH servers, websites and Keenetic routers. Review proposed changes in the dashboard before they run.
+
+1. Install the matching custom integration and restart Home Assistant Core.
+2. Start this app, open its web UI and select **Generate code**. Enter the code in [integration setup](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_ai_gateway) within five minutes and select your MCP user.
+3. Add a temperature sensor in **Read only** mode, test the connection and select the HA AI Gateway tool set in HA’s MCP settings.
+
+The language selector offers English and Russian. Keep full access off until you have reviewed each device’s permissions. Full access can allow software installation, configuration changes or arbitrary router commands. A full SSH session is a separate permission.
+
+[English guide](https://github.com/REWENN/ha-ai-gateway/blob/main/GUIDE.md) · [Screenshots](https://github.com/REWENN/ha-ai-gateway#screenshots)
+
+## Русский
+
+Вверху панели и страницы сопряжения можно выбрать русский или английский язык. Браузер запоминает выбор.
+
 В разделе «Устройства» выберите «Добавить устройство» → «Роутер Keenetic · RCI». Укажите адрес веб-конфигуратора без пути, схему, порт и учётную запись. Начните с чтения и проверьте связь. Для HTTPS необходим действительный доверенный сертификат. HTTP доступен только для частного IPv4 и не шифрует сеанс. Пароль хранится в данных приложения и может попасть в резервную копию. Режим с подтверждением позволяет проверить каждую команду в HA. Полный доступ разрешает произвольные команды CLI KeeneticOS в пределах прав указанного логина при включённом общем доступе. Этот режим сохраняется после перезапуска.
 
 Приложение подключает ваши устройства к ИИ-ассистентам через штатный MCP Home Assistant. Например, попросите проверить заполнение диска на NAS или прочитать показание датчика. Шлюз выполняет проверку и возвращает результат в чат. Изменения можно отправлять на подтверждение владельцу в раздел «Заявки».

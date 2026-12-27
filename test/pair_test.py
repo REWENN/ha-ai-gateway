@@ -105,6 +105,9 @@ class PairTest(unittest.TestCase):
     def test_clean_install_and_restart(self):
         self.assertEqual(self.request("/", owner="")[0], 403)
         self.assertIn(b"0.12.0", self.request("/")[1])
+        self.assertIn(b"Generate code", self.request("/?lang=en")[1])
+        self.assertIn("Получить код".encode(), self.request("/setup?lang=ru")[1])
+        self.assertEqual(self.request("/setup?lang=ru", owner="")[0], 403)
         code = json.loads(self.request("/v1/enroll")[1])["code"]
         port = self.ports()["pair"]
         with self.assertRaises(ValueError):
@@ -117,6 +120,9 @@ class PairTest(unittest.TestCase):
         self.assertEqual(self.request("/v1/enroll")[0], 409)
         self.assertNotIn("pair", self.ports())
         self.assertEqual(json.loads(self.request("/v1/devices")[1])["home"], "read")
+        self.assertIn(b"Add device", self.request("/?lang=en")[1])
+        self.assertIn("Добавить устройство".encode(), self.request("/?lang=ru")[1])
+        self.assertIn(b"Pairing again", self.request("/setup?lang=en")[1])
         self.stop(self.p)
         self.start()
         self.verify()

@@ -1,5 +1,12 @@
 # 0.12.0
 
+- Switch between English and Russian in the dashboard and pairing screen. The browser remembers your choice.
+- Connect directly to KeeneticOS with NDW2 or NDW4. Choose read-only checks, approve individual commands or allow full CLI access.
+- Update the companion app and integration together. Review existing permissions before enabling direct access.
+
+## Русский
+
+- Добавлен выбор русского и английского языка в панели и при сопряжении. Браузер запоминает выбор.
 - Прямая карточка Keenetic через RCI с авторизацией NDW2 и NDW4. Добавляется владельцем вручную.
 - Семь проверок роутера через MCP и панель. Три режима доступа с подтверждением каждой команды CLI или выполнением без заявки при полном доступе.
 - Обновите приложение и интеграцию вместе. Существующие карточки API и SSH сохраняют прежние права.

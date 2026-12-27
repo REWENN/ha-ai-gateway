@@ -1,4 +1,6 @@
-# HA AI Gateway через Home Assistant MCP · 0.10.0
+# HA AI Gateway через Home Assistant MCP · 0.12.0
+
+[English MCP guide](GUIDE.md#connect-an-mcp-client)
 
 ## Сопряжение
 

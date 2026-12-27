@@ -21,7 +21,7 @@ def require(ok, message):
 def package(destination, ref):
     source = "custom_components/ha_ai_gateway/"
     files = git("ls-tree", "-r", "--name-only", ref, "--", "ai_gateway", source, "remote", "INSTALL.md",
-                "DEVICES.md", "MCP.md").decode().splitlines()
+                "DEVICES.md", "MCP.md", "GUIDE.md").decode().splitlines()
     output = {}
     for name in files:
         require(name.endswith((".png", ".html", ".mjs", ".md", ".py", ".json", ".yaml", "/Dockerfile")), name)

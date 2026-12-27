@@ -28,7 +28,7 @@ test('Ingress wizard verifies read-only, chooses interval and refreshes without 
   const srv=createServer(makeHandler(items,()=>assert.fail(),'ingress',()=>true,page,async(q,c,send)=>send(200,[]),reg));
   srv.listen(0,'127.0.0.1');await once(srv,'listening');ctx.after(()=>srv.close());
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});ctx.after(()=>browser.close());
-  const pg=await browser.newPage({extraHTTPHeaders:{'x-remote-user-id':owner}});pg.setDefaultTimeout(14000);
+  const pg=await browser.newPage({locale:'ru-RU',extraHTTPHeaders:{'x-remote-user-id':owner}});pg.setDefaultTimeout(14000);
   const errors=[];pg.on('pageerror',e=>errors.push(String(e)));pg.on('dialog',d=>d.accept());
   await pg.goto('http://127.0.0.1:'+srv.address().port);
   await pg.getByText(/приложение 0\.10\.0, интеграция 0\.9\.0.*Обычные проверки остаются доступны/).waitFor();

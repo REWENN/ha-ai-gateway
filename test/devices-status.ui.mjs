@@ -26,7 +26,7 @@ test('large Ingress catalog only downloads after a real config change; DDNS and 
   const s=createServer(makeHandler(items,()=>assert.fail(),'ingress',()=>true,page,async(q,c,send)=>send(200,[]),reg));
   s.listen(0,'127.0.0.1');await once(s,'listening');ctx.after(()=>s.close());
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});ctx.after(()=>browser.close());
-  const context=await browser.newContext({extraHTTPHeaders:{'x-remote-user-id':owner}});
+  const context=await browser.newContext({locale:'ru-RU',extraHTTPHeaders:{'x-remote-user-id':owner}});
   const a=await context.newPage(), requests=[],errors=[];
   a.on('pageerror',err=>errors.push(String(err)));
   a.on('response',r=>{

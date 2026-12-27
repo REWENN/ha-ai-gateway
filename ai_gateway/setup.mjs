@@ -1,4 +1,5 @@
 // Enrollment is available only through the administrator's Ingress page.
+import {pages,language,panelPath,setupPath} from './language.mjs';
 import {execFileSync} from 'node:child_process';
 import {randomBytes,timingSafeEqual,X509Certificate} from 'node:crypto';
 import {existsSync,readFileSync,writeFileSync,renameSync,mkdtempSync,rmSync} from 'node:fs';
@@ -94,7 +95,7 @@ export function startManaged(build,root='/data',host=hostname(),options={}){
     timer=setTimeout(closePair,300000).unref();
     return code;
   }
-  const page=read(new URL('./setup.html',import.meta.url));
+  const page=pages(read(new URL('./setup.html',import.meta.url)));
   const ingress=http.createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -111,10 +112,10 @@ export function startManaged(build,root='/data',host=hostname(),options={}){
       }catch{res.writeHead(409);return res.end()}
     }
     if(req.method==='GET' && req.url==='/v1/paired')return res.end(state.config?'yes':'no');
-    if(active && req.url!=='/setup')return active.ingress.emit('request',req,res);
-    if(req.method==='GET' && ['/', '/setup'].includes(req.url)){
+    if(active && !setupPath(req.url))return active.ingress.emit('request',req,res);
+    if(req.method==='GET' && (panelPath(req.url)||setupPath(req.url))){
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
-      return res.end(page.replace('data-replace="0"',state.config?'data-replace="1"':'data-replace="0"'));
+      return res.end(page[language(req)].replace('data-replace="0"',state.config?'data-replace="1"':'data-replace="0"'));
     }
     res.writeHead(404);res.end();
   });
